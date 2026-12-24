@@ -1,0 +1,3 @@
+# Vendored Android NDK sources retain their original Windows line endings.
+app/src/main/jni/hev-socks5-tunnel/**/*.c whitespace=cr-at-eol
+app/src/main/jni/hev-socks5-tunnel/**/*.h whitespace=cr-at-eol

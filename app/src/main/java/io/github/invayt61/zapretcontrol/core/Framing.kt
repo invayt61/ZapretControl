@@ -1,0 +1,103 @@
+package io.github.invayt61.zapretcontrol.core
+
+/** A complete, single-record ClientHello. All offsets refer to the original wire image. */
+internal data class Hello(val end: Int, val hostStart: Int, val host: String) {
+    companion object {
+        const val MAX_RECORD = 16384 + 5
+
+        // -1 => forward untouched, 0 => incomplete header, positive => required bytes.
+        fun expected(bytes: ByteArray, size: Int): Int {
+            if (size >= 1 && bytes[0].toInt() != 22) return -1
+            if (size >= 2 && bytes[1].toInt() != 3) return -1
+            if (size < 5) return 0
+            val n = 5 + bytes.u16(3)
+            return if (bytes[2].toInt() in 1..3 && n in 50..MAX_RECORD) n else -1
+        }
+
+        fun parse(b: ByteArray, size: Int): Hello? {
+            if (size !in 0..b.size) return null
+            val end = expected(b, size)
+            if (end !in 1..size || b.byte(5) != 1 || b.byte(6) != 0 ||
+                b.u16(7) != end - 9 || b.byte(9) != 3) return null
+            var pos = 43 // record + handshake + legacy version + random
+            val session = b.byte(pos)
+            if (session > 32) return null
+            pos += 1 + session
+            if (pos + 2 > end) return null
+            val suites = b.u16(pos)
+            if (suites < 2 || suites % 2 != 0) return null
+            pos += 2 + suites
+            if (pos >= end || b.byte(pos) == 0) return null
+            pos += 1 + b.byte(pos)
+            if (pos + 2 > end || pos + 2 + b.u16(pos) != end) return null
+            pos += 2
+            var hello: Hello? = null
+            while (pos + 4 <= end) {
+                val kind = b.u16(pos)
+                val len = b.u16(pos + 2)
+                pos += 4
+                if (pos + len > end) return null
+                if (kind == 0) {
+                    if (hello != null || len < 6 || b.u16(pos) != len - 2 ||
+                        b.byte(pos + 2) != 0 || b.u16(pos + 3) != len - 5 || len > 258) return null
+                    val name = String(b, pos + 5, len - 5, Charsets.US_ASCII)
+                    if (!name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '.' || it == '-' }) return null
+                    hello = Hello(end, pos + 5, name.lowercase())
+                }
+                pos += len
+            }
+            return hello.takeIf { pos == end }
+        }
+    }
+
+    /** Only record boundaries change. The handshake and any following records stay byte-for-byte intact. */
+    fun format(input: ByteArray, size: Int, route: Route): ByteArray {
+        if (route == Route.PLAIN) return input.copyOf(size)
+        val boundaries = when (route) {
+            Route.RECORDS -> intArrayOf(6, hostStart + 1, end)
+            Route.NAME -> intArrayOf(hostStart + host.length / 2, end)
+            else -> error("Plain data needs no framing")
+        }
+        val result = ByteArray(size + 5 * (boundaries.size - 1))
+        var previous = 5
+        var output = 0
+        for (next in boundaries) {
+            val length = next - previous
+            input.copyInto(result, output, 0, 3)
+            result[output + 3] = (length shr 8).toByte()
+            result[output + 4] = length.toByte()
+            input.copyInto(result, output + 5, previous, next)
+            output += 5 + length
+            previous = next
+        }
+        input.copyInto(result, output, end, size)
+        return result
+    }
+}
+
+internal fun ByteArray.byte(i: Int) = this[i].toInt() and 255
+internal fun ByteArray.u16(i: Int) = (byte(i) shl 8) or byte(i + 1)
+
+internal enum class Route(val id: String) { RECORDS("records"), NAME("name"), PLAIN("plain") }
+
+/** Only lives for one physical network. No history, IPs or names on disk. */
+internal class RouteMemory(private val mode: String) {
+    private data class Choice(val route: Route, val expiry: Long)
+    private val cache = object : LinkedHashMap<String, Choice>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Choice>?) = size > 256
+    }
+    private val fixed = Route.values().find { it.id == mode }
+
+    fun select(host: String, now: Long): Route =
+        fixed ?: cache[host]?.takeIf { it.expiry > now }?.route ?: Route.RECORDS
+
+    fun observe(host: String, attempted: Route, serverHello: Boolean, now: Long) {
+        if (fixed != null || attempted != select(host, now)) return
+        val next = if (serverHello) attempted else when (attempted) {
+            Route.RECORDS -> Route.NAME
+            Route.NAME -> Route.PLAIN
+            Route.PLAIN -> Route.RECORDS
+        }
+        cache[host] = Choice(next, now + if (serverHello) 30 * 60_000L else 60_000L)
+    }
+}

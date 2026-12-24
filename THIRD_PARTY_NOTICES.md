@@ -1,8 +1,17 @@
 # Third-party notices
 
-Zapret Direct is based on ByeDPIAndroid (GPL-3.0). Upstream copyright and license files are preserved in the corresponding submodules.
+## Android 1.1.0-alpha01
 
-## ByeDPI
+* The Android VPN service, quick settings integration and notification utilities were adapted from the local Zapret Direct 1.2.0 tree (revision `2bc8652`), based on ByeDPIAndroid. This application is distributed under [GPLv3](LICENSE).
+* [hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel) supplies the TUN and SOCKS transport. Its sources, Android changes and [license](app/src/main/jni/hev-socks5-tunnel/License) are included. See also the [SOCKS core](app/src/main/jni/hev-socks5-tunnel/src/core/License), [hev-task-system](app/src/main/jni/hev-socks5-tunnel/third-part/hev-task-system/License), [lwIP](app/src/main/jni/hev-socks5-tunnel/third-part/lwip/License) and [YAML](app/src/main/jni/hev-socks5-tunnel/third-part/yaml/License) licenses.
+* AndroidX and Material Components are licensed under Apache-2.0.
+* Pixelify Sans is distributed under the [SIL Open Font License](app/src/main/assets/PixelifySans-OFL.txt).
+
+## Earlier prototype only
+
+The following notices refer to the archived prototype tagged `prototype-1.0.0`. The current Android app does not ship ByeDPI, its payloads or TG WS Proxy.
+
+### ByeDPI
 
 Source: https://github.com/hufrea/byedpi
 
@@ -16,7 +25,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-## TG WS Proxy Android
+### TG WS Proxy Android
 
 Source: https://github.com/ihtfw/tg-ws-proxy-android
 
@@ -30,7 +39,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-## Fake TLS and QUIC payloads
+### Fake TLS and QUIC payloads
 
 Sources:
 - https://github.com/Flowseal/zapret-discord-youtube
@@ -48,7 +57,7 @@ The above copyright notice and this permission notice shall be included in all c
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
-## Other components
+### Other components
 
 - hev-socks5-tunnel and its submodules retain their original licenses: https://github.com/heiher/hev-socks5-tunnel
 - OkHttp is licensed under Apache-2.0: https://github.com/square/okhttp

@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "io.github.dovecoteescapee.byedpi"
+    namespace = "io.github.invayt61.zapretcontrol"
     compileSdk = 34
     ndkVersion = "28.1.13356709"
 
@@ -12,15 +12,8 @@ android {
         applicationId = "io.github.invayt61.zapretcontrol"
         minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
-
-        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField(
-            "String",
-            "UPDATE_MANIFEST_URL",
-            "\"${project.findProperty("updateManifestUrl") ?: ""}\""
-        )
+        versionCode = 2
+        versionName = "1.1.0-alpha01"
 
         ndk {
             abiFilters.add("arm64-v8a")
@@ -29,7 +22,6 @@ android {
 
     buildFeatures {
         buildConfig = true
-        viewBinding = true
     }
 
     buildTypes {
@@ -50,13 +42,6 @@ android {
     kotlinOptions {
         jvmTarget = "1.8"
     }
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-            version = "3.22.1"
-        }
-    }
-
     dependenciesInfo {
         includeInApk = false
         includeInBundle = false
@@ -67,14 +52,10 @@ dependencies {
     implementation("androidx.fragment:fragment-ktx:1.8.2")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.appcompat:appcompat:1.7.0")
-    implementation("androidx.preference:preference-ktx:1.2.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
     implementation("androidx.lifecycle:lifecycle-service:2.8.4")
-    implementation("com.squareup.okhttp3:okhttp:4.12.0")
     testImplementation("junit:junit:4.13.2")
-    androidTestImplementation("androidx.test.ext:junit:1.2.1")
-    androidTestImplementation("androidx.test.espresso:espresso-core:3.6.1")
 }
 
 tasks.register<Exec>("runNdkBuild") {
@@ -95,7 +76,6 @@ tasks.register<Exec>("runNdkBuild") {
         "NDK_APPLICATION_MK=src/main/jni/Application.mk"
     ))
 
-    println("Command: $commandLine")
 }
 
 // The source tree already contains the pinned native libraries and Android patches.

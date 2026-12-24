@@ -226,6 +226,7 @@ hev_config_parse_socks5 (yaml_document_t *doc, yaml_node_t *base)
     strncpy (srv.addr, addr, 256 - 1);
     srv.port = strtoul (port, NULL, 10);
 
+    srv.pipeline = srv.block_quic = srv.udp_in_udp = 0;
     if (pipe && (strcasecmp (pipe, "true") == 0))
         srv.pipeline = 1;
 
