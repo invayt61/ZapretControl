@@ -61,4 +61,4 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release create $env:RELEASE_TAG dist/TgWsProxy.exe --repo $env:GITHUB_REPOSITORY --target main --title "Integrated TG WS Proxy $env:UPSTREAM_TAG" --notes "Фоновый движок без отдельного окна и значка в трее. Собран из официального релиза https://github.com/Flowseal/tg-ws-proxy/releases/tag/$env:UPSTREAM_TAG (MIT)."
+          gh release create $env:RELEASE_TAG dist/TgWsProxy.exe --repo $env:GITHUB_REPOSITORY --target main --latest=false --title "Integrated TG WS Proxy $env:UPSTREAM_TAG" --notes "Фоновый движок без отдельного окна и значка в трее. Собран из официального релиза https://github.com/Flowseal/tg-ws-proxy/releases/tag/$env:UPSTREAM_TAG (MIT)."

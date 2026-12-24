@@ -8,10 +8,12 @@ Zapret Control является неофициальным графически�
 - Автор производной сборки: Flowseal
 - Лицензия: MIT
 - Copyright (c) 2024–2026 Flowseal
-- Файлы ядра и стратегий находятся в `Windows/engine`.
+- Файлы ядра и стратегий в `Windows/engine` взяты из [релиза 2.0.0](https://github.com/Flowseal/zapret-discord-youtube/releases/tag/2.0.0). SHA-256 исходного ZIP — `d684dd566ff286a4c4fc5615e06455058859f01e98142e2853468a9509ac3d70`.
 - Полное уведомление сохранено в `Windows/engine/LICENSE.txt` и включается в собранный пакет.
 
-## zapret
+## zapret2 и zapret
+
+В поставку 2.0.0 входит [zapret2](https://github.com/bol-van/zapret2) от bol-van. Интерфейс также совместим с предыдущим ядром zapret.
 
 - Репозиторий: https://github.com/bol-van/zapret
 - Автор исходного проекта: bol-van
@@ -39,3 +41,7 @@ Zapret Control является неофициальным графически�
 ## Telegram
 
 Telegram Desktop и название Telegram принадлежат соответствующим правообладателям. Zapret Control не является продуктом Telegram и не связан с его разработчиками.
+
+## Pixelify Sans
+
+Copyright 2021 The Pixelify Sans Project Authors. Шрифт распространяется на условиях SIL Open Font License 1.1. [Исходный проект](https://github.com/googlefonts/Pixelify-Sans) и [лицензия](Windows/Assets/PixelifySans-OFL.txt). Копия лицензии включена в архив приложения.

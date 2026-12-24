@@ -1,40 +1,37 @@
 using System.IO;
 using System.IO.Compression;
 using System.Net.Http;
-using System.Security.Cryptography;
 using System.Text.Json;
 using ZapretControl.Models;
 
 namespace ZapretControl.Services;
 
+public interface IEngineRuntime
+{
+    Task VerifyAsync(StrategyService engine, StrategyInfo strategy, AppSettings settings);
+    Task StopAsync();
+    Task StartAsync(StrategyInfo strategy, AppSettings settings);
+}
+
 public sealed class UpdateService
 {
     private const string ApiUrl = "https://api.github.com/repos/Flowseal/zapret-discord-youtube/releases/latest";
-    private static readonly HttpClient Client = CreateClient();
+    private readonly HttpClient _client;
 
-    private static HttpClient CreateClient()
-    {
-        var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ZapretControl/1.0");
-        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-        client.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
-        return client;
-    }
+    public UpdateService(HttpClient? client = null) => _client = client ?? ReleaseClient.Shared;
 
     public async Task<ReleaseInfo> CheckAsync(CancellationToken cancellationToken = default)
     {
-        using var response = await Client.GetAsync(ApiUrl, cancellationToken);
-        response.EnsureSuccessStatusCode();
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        using var document = await ReleaseClient.ReadAsync(_client, ApiUrl, cancellationToken);
         var root = document.RootElement;
         var version = root.GetProperty("tag_name").GetString()?.TrimStart('v') ?? throw new InvalidDataException("GitHub не вернул версию релиза.");
-        var asset = root.GetProperty("assets").EnumerateArray().FirstOrDefault(x =>
-            x.GetProperty("name").GetString()?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == true);
+        if (!Version.TryParse(version, out _)) throw new InvalidDataException("Некорректный номер версии релиза.");
+        var archives = root.GetProperty("assets").EnumerateArray().Where(x =>
+            x.GetProperty("name").GetString()?.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) == true).ToArray();
+        var asset = archives.Length == 1 ? archives[0] : archives.FirstOrDefault(x =>
+            string.Equals(x.GetProperty("name").GetString(), $"zapret-discord-youtube-{version}.zip", StringComparison.OrdinalIgnoreCase));
         if (asset.ValueKind == JsonValueKind.Undefined) throw new InvalidDataException("В релизе нет ZIP-архива.");
-        var digest = asset.TryGetProperty("digest", out var digestElement) ? digestElement.GetString() : null;
-        if (string.IsNullOrWhiteSpace(digest) || !digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("GitHub не предоставил SHA-256 архива. Обновление отменено.");
+        var digest = ReleaseClient.Digest(asset);
 
         return new ReleaseInfo
         {
@@ -42,7 +39,7 @@ public sealed class UpdateService
             Notes = root.TryGetProperty("body", out var body) ? body.GetString() ?? "" : "",
             PageUrl = root.GetProperty("html_url").GetString() ?? "https://github.com/Flowseal/zapret-discord-youtube/releases/latest",
             DownloadUrl = asset.GetProperty("browser_download_url").GetString() ?? throw new InvalidDataException("Не найдена ссылка на архив."),
-            Sha256 = digest[7..],
+            Sha256 = digest,
             Size = asset.GetProperty("size").GetInt64(),
             PublishedAt = root.GetProperty("published_at").GetDateTime()
         };
@@ -50,11 +47,13 @@ public sealed class UpdateService
 
     public static bool IsNewer(string candidate, string current)
     {
-        if (Version.TryParse(candidate, out var next) && Version.TryParse(current, out var installed)) return next > installed;
-        return !candidate.Equals(current, StringComparison.OrdinalIgnoreCase);
+        if (!Version.TryParse(candidate, out var next)) return false;
+        return Version.TryParse(current, out var installed) ? next > installed :
+            current is "неизвестно" or "не установлен" or "—" or "";
     }
 
-    public async Task InstallAsync(ReleaseInfo release, string enginePath, IProgress<double>? progress = null, CancellationToken cancellationToken = default)
+    public async Task InstallAsync(ReleaseInfo release, string enginePath, IProgress<double>? progress = null,
+        CancellationToken cancellationToken = default, AppSettings? settings = null, IEngineRuntime? runtime = null)
     {
         var updatesRoot = Path.Combine(AppContext.BaseDirectory, ".updates");
         var work = Path.Combine(updatesRoot, Guid.NewGuid().ToString("N"));
@@ -65,33 +64,7 @@ public sealed class UpdateService
         Directory.CreateDirectory(work);
         try
         {
-            progress?.Report(1);
-            using (var response = await Client.GetAsync(release.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
-            {
-                response.EnsureSuccessStatusCode();
-                await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
-                await using var target = File.Create(zipPath);
-                var buffer = new byte[81920];
-                long total = 0;
-                int read;
-                while ((read = await source.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
-                {
-                    await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                    total += read;
-                    if (release.Size > 0) progress?.Report(Math.Min(85, total * 85.0 / release.Size));
-                }
-            }
-
-            progress?.Report(88);
-            string actualHash;
-            using (var sha = SHA256.Create())
-            {
-                await using var hashStream = File.OpenRead(zipPath);
-                actualHash = Convert.ToHexString(await Task.Run(() => sha.ComputeHash(hashStream), cancellationToken));
-            }
-            if (!actualHash.Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("SHA-256 скачанного архива не совпадает. Файлы не изменены.");
-
+            await ReleaseClient.DownloadAsync(_client, release, zipPath, progress, cancellationToken);
             Directory.CreateDirectory(extractPath);
             using (var archive = ZipFile.OpenRead(zipPath))
             {
@@ -113,16 +86,50 @@ public sealed class UpdateService
             var sourceEngine = FindEngineRoot(extractPath);
             CopyDirectory(sourceEngine, newEngine);
             PreserveUserFiles(enginePath, newEngine);
-            if (!File.Exists(Path.Combine(newEngine, "bin", "winws.exe")) || Directory.GetFiles(newEngine, "general*.bat").Length == 0)
-                throw new InvalidDataException("Архив не содержит корректное ядро zapret.");
+            var staged = new StrategyService(newEngine);
+            staged.ValidateFiles();
+            if (staged.GetCoreVersion() != release.Version)
+                throw new InvalidDataException("Версия ядра в архиве не совпадает с версией релиза.");
+            settings ??= new AppSettings();
+            staged.ApplySettings(settings);
+            if (staged.NeedsRepair()) throw new InvalidDataException("Архив содержит неполный комплект файлов ядра.");
+            var strategies = staged.LoadStrategies();
+            if (strategies.Count == 0) throw new InvalidDataException("В архиве отсутствуют стратегии.");
+            foreach (var strategy in strategies) staged.BuildArguments(strategy, settings);
+            var selected = SelectStrategy(strategies, settings.SelectedStrategy)!;
+            var oldStrategy = SelectStrategy(new StrategyService(enginePath).LoadStrategies(), settings.SelectedStrategy);
+            if (runtime != null) await runtime.VerifyAsync(staged, selected, settings);
+            cancellationToken.ThrowIfCancellationRequested();
             progress?.Report(94);
 
-            if (Directory.Exists(enginePath)) Directory.Move(enginePath, backupEngine);
-            try { Directory.Move(newEngine, enginePath); }
-            catch
+            // Until this point even a failed download or unsupported BAT leaves the running service alone.
+            if (runtime != null) await runtime.StopAsync();
+            var swapped = false;
+            try
             {
-                if (Directory.Exists(backupEngine) && !Directory.Exists(enginePath)) Directory.Move(backupEngine, enginePath);
-                throw;
+                if (Directory.Exists(enginePath)) Directory.Move(enginePath, backupEngine);
+                Directory.Move(newEngine, enginePath);
+                swapped = true;
+                if (runtime != null) await runtime.StartAsync(selected, settings);
+            }
+            catch (Exception installError)
+            {
+                try
+                {
+                    if (swapped)
+                    {
+                        if (runtime != null) await runtime.StopAsync();
+                        Directory.Move(enginePath, newEngine);
+                    }
+                    if (Directory.Exists(backupEngine)) Directory.Move(backupEngine, enginePath);
+                    if (runtime != null && oldStrategy != null) await runtime.StartAsync(oldStrategy, settings);
+                }
+                catch (Exception rollbackError)
+                {
+                    var location = Directory.Exists(backupEngine) ? backupEngine : enginePath;
+                    throw new InvalidOperationException($"Обновление не удалось. {installError.Message}\nОшибка восстановления. {rollbackError.Message}\nПрежняя версия: {location}", installError);
+                }
+                throw new InvalidOperationException($"Изменения отменены. {installError.Message}", installError);
             }
             try { if (Directory.Exists(backupEngine)) Directory.Delete(backupEngine, true); } catch { }
             progress?.Report(100);
@@ -135,24 +142,33 @@ public sealed class UpdateService
         }
     }
 
+    private static StrategyInfo? SelectStrategy(List<StrategyInfo> strategies, string file) =>
+        strategies.FirstOrDefault(x => x.FileName.Equals(file, StringComparison.OrdinalIgnoreCase)) ?? strategies.FirstOrDefault();
+
     private static string FindEngineRoot(string extractPath)
     {
-        if (File.Exists(Path.Combine(extractPath, "bin", "winws.exe"))) return extractPath;
+        static bool HasEngine(string path) => File.Exists(new StrategyService(path).WinwsPath);
+        if (HasEngine(extractPath)) return extractPath;
         return Directory.EnumerateDirectories(extractPath, "*", SearchOption.AllDirectories)
-            .FirstOrDefault(x => File.Exists(Path.Combine(x, "bin", "winws.exe")))
-            ?? throw new InvalidDataException("winws.exe не найден в скачанном архиве.");
+            .FirstOrDefault(HasEngine)
+            ?? throw new InvalidDataException("В архиве нет bin\\winws.exe или bin\\winws2.exe.");
     }
 
     private static void PreserveUserFiles(string oldEngine, string newEngine)
     {
-        string[] files = { "list-general-user.txt", "list-exclude-user.txt", "ipset-exclude-user.txt" };
-        foreach (var file in files)
+        var license = Path.Combine(oldEngine, "LICENSE.txt");
+        var newLicense = Path.Combine(newEngine, "LICENSE.txt");
+        if (File.Exists(license) && !File.Exists(newLicense)) File.Copy(license, newLicense);
+        var lists = Path.Combine(oldEngine, "lists");
+        if (!Directory.Exists(lists)) return;
+        var destination = Path.Combine(newEngine, "lists");
+        Directory.CreateDirectory(destination);
+        foreach (var file in Directory.EnumerateFiles(lists, "*-user.txt"))
+            File.Copy(file, Path.Combine(destination, Path.GetFileName(file)), true);
+        var ipset = Path.Combine(lists, "ipset-all.txt");
+        if (File.Exists(ipset) && new StrategyService(oldEngine).GetIpSetMode() == "loaded")
         {
-            var source = Path.Combine(oldEngine, "lists", file);
-            if (!File.Exists(source)) continue;
-            var destination = Path.Combine(newEngine, "lists", file);
-            Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-            File.Copy(source, destination, true);
+            File.Copy(ipset, Path.Combine(destination, "ipset-all.txt"), true);
         }
     }
 

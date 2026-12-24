@@ -5,7 +5,7 @@ using ZapretControl.Models;
 
 namespace ZapretControl.Services;
 
-public sealed class ZapretService
+public sealed class ZapretService : IEngineRuntime
 {
     private readonly StrategyService _strategies;
     private readonly LogService _log;
@@ -16,7 +16,26 @@ public sealed class ZapretService
         _log = log;
     }
 
-    public bool IsRunning => Process.GetProcessesByName("winws").Length > 0;
+    private static readonly string[] ProcessNames = { "winws2", "winws" };
+
+    public string? RunningExecutable
+    {
+        get
+        {
+            foreach (var name in ProcessNames)
+            {
+                var processes = Process.GetProcessesByName(name);
+                foreach (var process in processes) process.Dispose();
+                if (processes.Length > 0) return name + ".exe";
+            }
+            return null;
+        }
+    }
+
+    public bool IsRunning => RunningExecutable != null;
+
+    public Task VerifyAsync(StrategyService engine, StrategyInfo strategy, AppSettings settings) =>
+        engine.VerifyStrategyAsync(strategy, settings);
 
     public async Task<bool> IsServiceInstalledAsync()
     {
@@ -27,7 +46,7 @@ public sealed class ZapretService
     public async Task<bool> IsServiceRunningAsync()
     {
         var result = await ProcessRunner.RunAsync("sc.exe", "query", "zapret");
-        return result.ExitCode == 0 && result.Output.Contains("RUNNING", StringComparison.OrdinalIgnoreCase);
+        return ProcessRunner.ServiceIsRunning(result);
     }
 
     public string? GetServiceStrategy()
@@ -38,18 +57,19 @@ public sealed class ZapretService
 
     public async Task StartAsync(StrategyInfo strategy, AppSettings settings)
     {
-        if (!File.Exists(_strategies.WinwsPath)) throw new FileNotFoundException("winws.exe не найден. Обновите или переустановите ядро.", _strategies.WinwsPath);
+        _strategies.ValidateFiles();
         _strategies.ApplySettings(settings);
+        var arguments = await _strategies.VerifyStrategyAsync(strategy, settings);
         await StopAsync();
-        await ProcessRunner.RunAsync("netsh.exe", "interface", "tcp", "set", "global", "timestamps=enabled");
-        var arguments = _strategies.BuildArguments(strategy, settings);
+        var timestamps = await ProcessRunner.RunAsync("netsh.exe", "interface", "tcp", "set", "global", "timestamps=enabled");
+        if (!timestamps.Success) _log.Error("Не удалось включить TCP timestamps. " + timestamps.Output);
 
         if (settings.AutoStart)
         {
-            await DeleteServiceAsync();
+            var installed = await IsServiceInstalledAsync();
             var commandLine = $"\"{_strategies.WinwsPath}\" {arguments}";
-            var create = await ProcessRunner.RunAsync("sc.exe", "create", "zapret", "binPath=", commandLine, "DisplayName=", "Zapret DPI bypass", "start=", "auto");
-            if (!create.Success) throw new InvalidOperationException("Не удалось создать службу zapret: " + create.Output);
+            var create = await ProcessRunner.RunAsync("sc.exe", installed ? "config" : "create", "zapret", "binPath=", commandLine, "DisplayName=", "Zapret DPI bypass", "start=", "auto");
+            if (!create.Success) throw new InvalidOperationException("Не удалось настроить службу zapret: " + create.Output);
             await ProcessRunner.RunAsync("sc.exe", "description", "zapret", "Zapret Discord YouTube — управляется Zapret Control");
             using (var key = Registry.LocalMachine.CreateSubKey(@"SYSTEM\CurrentControlSet\Services\zapret"))
                 key.SetValue("zapret-discord-youtube", Path.GetFileNameWithoutExtension(strategy.FileName));
@@ -73,14 +93,15 @@ public sealed class ZapretService
                 RedirectStandardOutput = true,
                 RedirectStandardError = true
             };
-            var process = Process.Start(startInfo) ?? throw new InvalidOperationException("Не удалось запустить winws.exe.");
+            var exe = _strategies.WinwsName;
+            var process = Process.Start(startInfo) ?? throw new InvalidOperationException($"Не удалось запустить {exe}.");
             process.EnableRaisingEvents = true;
             process.OutputDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) _log.Info("winws: " + e.Data); };
             process.ErrorDataReceived += (_, e) => { if (!string.IsNullOrWhiteSpace(e.Data)) _log.Error("winws: " + e.Data); };
             process.BeginOutputReadLine();
             process.BeginErrorReadLine();
             await Task.Delay(1200);
-            if (process.HasExited) throw new InvalidOperationException($"winws.exe завершился с кодом {process.ExitCode}. Подробности в журнале.");
+            if (process.HasExited) throw new InvalidOperationException($"{exe} завершился с кодом {process.ExitCode}. Подробности в журнале.");
             _log.Info($"Обход запущен: {strategy.Name}.");
         }
     }
@@ -94,16 +115,17 @@ public sealed class ZapretService
             _log.Info("Служба zapret остановлена.");
         }
 
-        foreach (var process in Process.GetProcessesByName("winws"))
+        foreach (var process in ProcessNames.SelectMany(name => Process.GetProcessesByName(name)))
         {
             try
             {
                 process.Kill(true);
                 await process.WaitForExitAsync();
             }
-            catch (Exception ex) { _log.Error("Не удалось остановить winws.exe: " + ex.Message); }
+            catch (Exception ex) { _log.Error("Не удалось остановить процесс обхода: " + ex.Message); }
             finally { process.Dispose(); }
         }
+        if (IsRunning) throw new InvalidOperationException("Не удалось остановить обход. Проверьте права администратора.");
         _log.Info("Обход остановлен.");
     }
 

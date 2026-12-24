@@ -26,14 +26,18 @@ public sealed class DiagnosticsService
         Add(items, "Права администратора", admin, admin ? "Приложение может управлять службой и драйвером." : "Перезапустите приложение от имени администратора.");
 
         var bfe = await ProcessRunner.RunAsync("sc.exe", "query", "BFE");
-        var bfeRunning = bfe.Success && bfe.Output.Contains("RUNNING", StringComparison.OrdinalIgnoreCase);
+        var bfeRunning = ProcessRunner.ServiceIsRunning(bfe);
         Add(items, "Base Filtering Engine", bfeRunning, bfeRunning ? "Системная служба работает." : "Служба BFE не запущена и необходима для фильтрации трафика.");
 
-        var files = File.Exists(_strategies.WinwsPath) && File.Exists(Path.Combine(_strategies.BinPath, "WinDivert64.sys"));
-        Add(items, "Файлы ядра и WinDivert", files, files ? "winws.exe и WinDivert64.sys на месте." : "Файлы отсутствуют. Возможно, их удалил антивирус; обновите ядро.");
+        try
+        {
+            _strategies.ValidateFiles();
+            Add(items, "Файлы ядра и WinDivert", true, $"{_strategies.WinwsName} и WinDivert на месте.");
+        }
+        catch (InvalidDataException ex) { Add(items, "Файлы ядра и WinDivert", false, ex.Message); }
 
-        var running = _zapret.IsRunning;
-        Add(items, "Процесс обхода", running, running ? "winws.exe работает." : "winws.exe не запущен.", running ? "ok" : "warning");
+        var running = _zapret.RunningExecutable;
+        Add(items, "Процесс обхода", running != null, running != null ? $"{running} работает." : "Обход не запущен.", running != null ? "ok" : "warning");
 
         var serviceInstalled = await _zapret.IsServiceInstalledAsync();
         var serviceRunning = await _zapret.IsServiceRunningAsync();
@@ -49,8 +53,13 @@ public sealed class DiagnosticsService
         }
 
         var timestamps = await ProcessRunner.RunAsync("netsh.exe", "interface", "tcp", "show", "global");
-        var timestampEnabled = timestamps.Output.Contains("enabled", StringComparison.OrdinalIgnoreCase) || timestamps.Output.Contains("включ", StringComparison.OrdinalIgnoreCase);
-        Add(items, "TCP timestamps", timestampEnabled, timestampEnabled ? "Временные метки TCP включены." : "Они будут включены автоматически при следующем запуске.", timestampEnabled ? "ok" : "warning");
+        var timestampLine = timestamps.Output.Split('\n').FirstOrDefault(line =>
+            line.Contains("timestamp", StringComparison.OrdinalIgnoreCase) || line.Contains("RFC 1323", StringComparison.OrdinalIgnoreCase)
+            || line.Contains("метк", StringComparison.OrdinalIgnoreCase) && line.Contains("времен", StringComparison.OrdinalIgnoreCase));
+        var timestampEnabled = timestampLine != null && (timestampLine.Contains("enabled", StringComparison.OrdinalIgnoreCase)
+            || timestampLine.Contains("включ", StringComparison.OrdinalIgnoreCase));
+        Add(items, "TCP timestamps", timestampEnabled, timestampLine == null ? "Не удалось определить состояние временных меток TCP."
+            : timestampEnabled ? "Временные метки TCP включены." : "Они будут включены автоматически при следующем запуске.", timestampEnabled ? "ok" : "warning");
 
         var conflicting = new[] { "GoodbyeDPI", "discordfix_zapret", "winws1", "winws2" };
         var found = new List<string>();
@@ -68,8 +77,7 @@ public sealed class DiagnosticsService
         var hostsWarning = File.Exists(hostsPath) && File.ReadLines(hostsPath).Any(x => !x.TrimStart().StartsWith("#") && (x.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) || x.Contains("youtu.be", StringComparison.OrdinalIgnoreCase)));
         Add(items, "Файл hosts", !hostsWarning, hostsWarning ? "Есть записи YouTube, которые могут мешать подключению." : "Подозрительных записей YouTube не найдено.", hostsWarning ? "warning" : "ok");
 
-        items.Add(await CheckSiteAsync("YouTube", "https://www.youtube.com/generate_204"));
-        items.Add(await CheckSiteAsync("Discord", "https://discord.com/api/v10/gateway"));
+        items.AddRange(await Task.WhenAll(CheckSiteAsync("YouTube"), CheckSiteAsync("Discord")));
         return items;
     }
 
@@ -78,14 +86,16 @@ public sealed class DiagnosticsService
         var url = name == "YouTube" ? "https://www.youtube.com/generate_204" : "https://discord.com/api/v10/gateway";
         try
         {
-            using var client = new HttpClient { Timeout = TimeSpan.FromSeconds(8) };
+            using var client = new HttpClient(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(8) };
             using var response = await client.GetAsync(url);
-            return (response.IsSuccessStatusCode, response.IsSuccessStatusCode ? "Доступен" : $"HTTP {(int)response.StatusCode}");
+            var ok = name == "YouTube" ? response.StatusCode == HttpStatusCode.NoContent
+                : response.IsSuccessStatusCode && response.Content.Headers.ContentType?.MediaType == "application/json";
+            return (ok, ok ? "Доступен" : $"HTTP {(int)response.StatusCode}");
         }
         catch { return (false, "Нет ответа"); }
     }
 
-    private static async Task<DiagnosticItem> CheckSiteAsync(string name, string url)
+    private static async Task<DiagnosticItem> CheckSiteAsync(string name)
     {
         var result = await CheckConnectionAsync(name);
         return new DiagnosticItem { Name = "Доступность " + name, Status = result.Success ? "ok" : "warning", Details = result.Success ? result.Text + " по HTTPS." : result.Text + ". Проверьте стратегию и Secure DNS." };

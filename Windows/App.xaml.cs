@@ -98,7 +98,8 @@ public partial class App : System.Windows.Application
             }
 
             var proxyRoot = Path.Combine(string.IsNullOrEmpty(temporary) ? Path.GetTempPath() : temporary, "telegram-proxy");
-            var proxy = new TelegramProxyService(new LogService(), proxyRoot);
+            var log = new LogService(verifyUpdate ? Path.Combine(temporary, "logs") : null);
+            var proxy = new TelegramProxyService(log, proxyRoot);
             var proxyUpdates = new TelegramProxyUpdateService(proxy);
             var proxyRelease = await proxyUpdates.CheckAsync();
             Console.WriteLine($"TG WS Proxy GitHub: {proxyRelease.Version}; SHA-256: {proxyRelease.Sha256}; EXE: {proxyRelease.Size} байт");
@@ -125,12 +126,14 @@ public partial class App : System.Windows.Application
                 }
                 finally { await proxy.StopAsync(); }
                 if (proxy.IsRunning) throw new InvalidOperationException("Telegram-прокси не остановился.");
+                if (log.Entries.Any(x => x.Contains(testSecret)) || File.Exists(Path.Combine(proxy.DataPath, "proxy.log")))
+                    throw new InvalidDataException("Секрет попал в журнал или включён отдельный журнал прокси.");
 
                 var legacyRoot = Path.Combine(temporary, "legacy-telegram-proxy");
                 Directory.CreateDirectory(legacyRoot);
                 File.Copy(proxy.ExecutablePath, Path.Combine(legacyRoot, "TgWsProxy.exe"));
                 File.Copy(proxy.IntegratedMarkerPath, Path.Combine(legacyRoot, "integrated-engine.marker"));
-                var legacyProxy = new TelegramProxyService(new LogService(), legacyRoot);
+                var legacyProxy = new TelegramProxyService(log, legacyRoot);
                 try
                 {
                     await legacyProxy.StartAsync(settings);
@@ -162,22 +165,40 @@ public partial class App : System.Windows.Application
         {
             Current.ShutdownMode = ShutdownMode.OnExplicitShutdown;
             Directory.CreateDirectory(directory);
-            foreach (var size in new[] { (Width: 1180, Height: 780), (Width: 1040, Height: 680) })
+            foreach (var size in new[] { (Width: 1180, Height: 780), (Width: 1040, Height: 680), (Width: 900, Height: 580) })
             {
                 var window = new MainWindow(false, false) { Width = size.Width, Height = size.Height };
                 var viewModel = (ViewModels.MainViewModel)window.DataContext;
                 window.Show();
-                var pages = size.Width == 1180 ? Enumerable.Range(0, 6) : new[] { 0 };
-                foreach (var page in pages)
+                foreach (var theme in new[] { "Light", "Graphite", "Lavender" })
+                foreach (var page in Enumerable.Range(-1, 9))
                 {
-                    viewModel.CurrentPage = page;
+                    if (page == -1)
+                    {
+                        window.AppearancePicker.SelectedValue = theme;
+                        window.ApplyAppearance(theme);
+                    }
+                    if (page < 0) viewModel.CurrentPage = page;
+                    else window.Shortcuts.Children[page].RaiseEvent(new RoutedEventArgs(System.Windows.Controls.Button.ClickEvent));
                     window.UpdateLayout();
+                    if (viewModel.CurrentPage != page || (window.PanelFrame.Visibility == Visibility.Visible) != (page >= 0))
+                        throw new InvalidOperationException("Не переключилось окно рабочего стола.");
+                    if (page == 1 && window.StrategyList.SelectedItem != viewModel.SelectedStrategy)
+                        throw new InvalidOperationException("Выбранная стратегия не совпадает с выделенной.");
                     var bitmap = new System.Windows.Media.Imaging.RenderTargetBitmap(size.Width, size.Height, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
                     bitmap.Render(window);
                     var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
                     encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
-                    using var stream = File.Create(Path.Combine(directory, $"page-{page}-{size.Width}.png"));
+                    using var stream = File.Create(Path.Combine(directory, $"{theme}-{page}-{size.Width}.png"));
                     encoder.Save(stream);
+                    if (page == 0)
+                    {
+                        window.Grip.RaiseEvent(new System.Windows.Controls.Primitives.DragDeltaEventArgs(-5000, 5000)
+                            { RoutedEvent = System.Windows.Controls.Primitives.Thumb.DragDeltaEvent });
+                        var origin = window.PanelFrame.TranslatePoint(new System.Windows.Point(), window.Desk);
+                        if (origin.X < 0 || origin.Y + window.PanelFrame.ActualHeight > window.Desk.ActualHeight)
+                            throw new InvalidOperationException("Окно вышло за границу рабочего стола.");
+                    }
                 }
                 window.Close();
             }

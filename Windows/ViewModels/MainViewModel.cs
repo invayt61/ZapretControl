@@ -35,19 +35,19 @@ public sealed class MainViewModel : ViewModelBase
     private bool _telegramProxyIsRunning;
     private string _currentVersion;
     private string _latestVersion = "—";
-    private string _releaseNotes = "Нажмите «Проверить обновления», чтобы получить информацию о последнем релизе.";
+    private string _releaseNotes = "Нажмите «Проверить все», чтобы получить информацию о последнем релизе.";
     private string _updateStatus = "Обновления ещё не проверялись.";
     private double _updateProgress;
     private bool _hasUpdate;
     private string _telegramProxyCurrentVersion;
     private string _telegramProxyLatestVersion = "—";
-    private string _telegramProxyReleaseNotes = "Нажмите «Проверить обновления», чтобы получить информацию о последнем релизе Telegram-прокси.";
+    private string _telegramProxyReleaseNotes = "Нажмите «Проверить все», чтобы получить информацию о последнем релизе Telegram-прокси.";
     private string _telegramProxyUpdateStatus = "Прокси установится автоматически при первом запуске.";
     private double _telegramProxyUpdateProgress;
     private bool _hasTelegramProxyUpdate;
     private string _appCurrentVersion = GetAppVersion();
     private string _appLatestVersion = "—";
-    private string _appReleaseNotes = "Нажмите «Проверить обновления», чтобы получить информацию о новой версии приложения.";
+    private string _appReleaseNotes = "Нажмите «Проверить все», чтобы получить информацию о новой версии приложения.";
     private string _appUpdateStatus = "Обновления приложения ещё не проверялись.";
     private double _appUpdateProgress;
     private bool _hasAppUpdate;
@@ -57,12 +57,19 @@ public sealed class MainViewModel : ViewModelBase
     public MainViewModel()
     {
         Settings = _settingsService.Load();
+        if (_strategies.UsesZapret2) Settings.YoutubeWsMode = _strategies.GetYoutubeWsMode(Settings.YoutubeWsMode);
         _zapret = new ZapretService(_strategies, _log);
         _telegramProxy = new TelegramProxyService(_log);
         _telegramProxyUpdates = new TelegramProxyUpdateService(_telegramProxy);
         _diagnostics = new DiagnosticsService(_strategies, _zapret);
         _currentVersion = _strategies.GetCoreVersion();
         _telegramProxyCurrentVersion = _telegramProxy.GetInstalledVersion();
+        _latestVersion = Settings.LatestVersion ?? "—";
+        _appLatestVersion = Settings.LatestAppVersion ?? "—";
+        _telegramProxyLatestVersion = Settings.LatestTelegramProxyVersion ?? "—";
+        _appUpdateStatus = PreviousCheck(Settings.LastAppUpdateCheck);
+        _updateStatus = PreviousCheck(Settings.LastUpdateCheck);
+        if (_telegramProxy.IsInstalled) _telegramProxyUpdateStatus = PreviousCheck(Settings.LastTelegramProxyUpdateCheck);
         Strategies = new ObservableCollection<StrategyInfo>(_strategies.LoadStrategies());
         foreach (var strategy in Strategies) FilteredStrategies.Add(strategy);
         SelectedStrategy = Strategies.FirstOrDefault(x => x.FileName.Equals(Settings.SelectedStrategy, StringComparison.OrdinalIgnoreCase)) ?? Strategies.FirstOrDefault();
@@ -75,7 +82,13 @@ public sealed class MainViewModel : ViewModelBase
         SelectedList = UserLists[0];
 
         StartStopCommand = new AsyncRelayCommand(StartStopAsync, () => !IsBusy);
-        StartAllCommand = new AsyncRelayCommand(StartAllAsync, () => !IsBusy && (!IsRunning || !TelegramProxyIsRunning));
+        StartAllCommand = new AsyncRelayCommand(async () =>
+        {
+            if (IsRunning && TelegramProxyIsRunning) await ToggleAllAsync();
+            else await StartAllAsync();
+        }, () => !IsBusy);
+        OpenStrategiesCommand = new RelayCommand(() => CurrentPage = 1);
+        CheckAllUpdatesCommand = new AsyncRelayCommand(CheckAllUpdatesAsync, () => !IsBusy);
         RestartCommand = new AsyncRelayCommand(RestartAsync, () => !IsBusy && IsRunning);
         ApplyStrategyCommand = new AsyncRelayCommand(ApplyStrategyAsync, () => !IsBusy && SelectedStrategy != null);
         TelegramProxyStartStopCommand = new AsyncRelayCommand(TelegramProxyStartStopAsync, () => !IsBusy);
@@ -96,23 +109,27 @@ public sealed class MainViewModel : ViewModelBase
         SaveListCommand = new AsyncRelayCommand(SaveListAsync, () => !IsBusy && SelectedList != null);
         UpdateIpSetCommand = new AsyncRelayCommand(UpdateIpSetAsync, () => !IsBusy);
         CheckConnectionsCommand = new AsyncRelayCommand(CheckConnectionsAsync, () => !IsBusy);
-        OpenGitHubCommand = new RelayCommand(() => OpenUrl("https://github.com/Flowseal/zapret-discord-youtube"));
+        OpenGitHubCommand = new RelayCommand(() => OpenUrl("https://github.com/invayt61/ZapretControl"));
         OpenReleaseCommand = new RelayCommand(() => OpenUrl(_latestRelease?.PageUrl ?? "https://github.com/Flowseal/zapret-discord-youtube/releases/latest"));
-        OpenAppReleaseCommand = new RelayCommand(() => OpenUrl(_latestAppRelease?.PageUrl ?? "https://github.com/invayt61/ZapretControl/releases/latest"));
+        OpenAppReleaseCommand = new RelayCommand(() => OpenUrl(_latestAppRelease?.PageUrl ?? "https://github.com/invayt61/ZapretControl/releases"));
         OpenTelegramProxyGitHubCommand = new RelayCommand(() => OpenUrl("https://github.com/Flowseal/tg-ws-proxy"));
         OpenTelegramProxyReleaseCommand = new RelayCommand(() => OpenUrl(_latestTelegramProxyRelease?.PageUrl ?? "https://github.com/Flowseal/tg-ws-proxy/releases/latest"));
         OpenListsFolderCommand = new RelayCommand(() => Process.Start(new ProcessStartInfo("explorer.exe", _strategies.ListsPath) { UseShellExecute = true }));
         ClearLogCommand = new RelayCommand(_log.Entries.Clear);
 
         _statusTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(2) };
-        _statusTimer.Tick += (_, _) => RefreshRunningStatus();
-        _statusTimer.Start();
+        _statusTimer.Tick += (_, _) => { if (!IsBusy) RefreshRunningStatus(); };
         _updateTimer = new DispatcherTimer { Interval = TimeSpan.FromHours(1) };
         _updateTimer.Tick += async (_, _) => await AutoUpdateAsync();
-        _updateTimer.Start();
     }
 
     public AppSettings Settings { get; }
+    public void SaveTheme(string theme)
+    {
+        Settings.Theme = theme;
+        try { _settingsService.Save(Settings); }
+        catch (Exception ex) { _log.Error("Не удалось сохранить тему. " + ex.Message); }
+    }
     public LogService Log => _log;
     public ObservableCollection<StrategyInfo> Strategies { get; }
     public ObservableCollection<StrategyInfo> FilteredStrategies { get; } = new();
@@ -121,6 +138,11 @@ public sealed class MainViewModel : ViewModelBase
     public event Action? RestartRequested;
 
     public AsyncRelayCommand StartStopCommand { get; }
+    public bool MotionEnabled => SystemParameters.ClientAreaAnimation;
+    public string AllAction => IsRunning && TelegramProxyIsRunning ? "Остановить всё" : "Запустить всё";
+    public string AllGlyph => IsRunning && TelegramProxyIsRunning ? "\uE71A" : "\uE768";
+    public RelayCommand OpenStrategiesCommand { get; }
+    public AsyncRelayCommand CheckAllUpdatesCommand { get; }
     public AsyncRelayCommand StartAllCommand { get; }
     public AsyncRelayCommand RestartCommand { get; }
     public AsyncRelayCommand ApplyStrategyCommand { get; }
@@ -146,12 +168,21 @@ public sealed class MainViewModel : ViewModelBase
     public RelayCommand OpenListsFolderCommand { get; }
     public RelayCommand ClearLogCommand { get; }
 
-    public int CurrentPage { get => _currentPage; set => SetProperty(ref _currentPage, value); }
+    public int CurrentPage
+    {
+        get => _currentPage;
+        set
+        {
+            if (_currentPage == 1 && value != 1 && !string.IsNullOrEmpty(SearchText)) SearchText = "";
+            SetProperty(ref _currentPage, value);
+        }
+    }
     public bool IsBusy { get => _isBusy; private set { if (SetProperty(ref _isBusy, value)) RefreshCommands(); } }
     public string BusyText { get => _busyText; private set => SetProperty(ref _busyText, value); }
     public bool IsRunning { get => _isRunning; private set { if (SetProperty(ref _isRunning, value)) { OnPropertyChanged(nameof(StatusText)); OnPropertyChanged(nameof(StatusDescription)); OnPropertyChanged(nameof(StartButtonText)); RefreshCommands(); } } }
-    public string StatusText => IsRunning ? "Обход активен" : "Обход остановлен";
-    public string StatusDescription => IsRunning ? "Трафик обрабатывается winws.exe" : "Нажмите кнопку, чтобы запустить выбранную стратегию";
+    public string StatusText => IsRunning ? "Обход активен" : "Обход выключен";
+    public bool UsesZapret2 => _strategies.UsesZapret2;
+    public string StatusDescription => IsRunning ? $"Трафик обрабатывает {_zapret.RunningExecutable}" : "Нажмите кнопку, чтобы запустить выбранную стратегию";
     public string StartButtonText => IsRunning ? "Остановить обход" : "Запустить обход";
     public bool TelegramProxyIsRunning
     {
@@ -167,16 +198,17 @@ public sealed class MainViewModel : ViewModelBase
         }
     }
     public string TelegramProxyStatusText => TelegramProxyIsRunning ? "Telegram-прокси активен" : _telegramProxy.IsInstalled ? "Telegram-прокси остановлен" : "Telegram-прокси не установлен";
-    public string TelegramProxyShortStatusText => TelegramProxyIsRunning ? "Прокси активен" : _telegramProxy.IsInstalled ? "Прокси остановлен" : "Прокси не установлен";
+    public string TelegramProxyShortStatusText => TelegramProxyIsRunning ? "Активен" : _telegramProxy.IsInstalled ? "Выключен" : "Не установлен";
     public string TelegramProxyStatusDescription => TelegramProxyIsRunning ? $"MTProto · 127.0.0.1:{Settings.TelegramProxyPort} · внутри Zapret Control" : "Без отдельного окна и второго значка в трее";
-    public string TelegramProxyStartButtonText => TelegramProxyIsRunning ? "Остановить прокси" : !_telegramProxy.IsInstalled ? "Установить и запустить" : !_telegramProxy.IsIntegrated ? "Интегрировать и запустить" : "Запустить прокси";
+    public string TelegramProxyStartButtonText => TelegramProxyIsRunning ? "Остановить" : !_telegramProxy.IsInstalled ? "Установить и запустить" : !_telegramProxy.IsIntegrated ? "Обновить и запустить" : "Запустить";
     public string CurrentVersion { get => _currentVersion; private set => SetProperty(ref _currentVersion, value); }
     public string LatestVersion { get => _latestVersion; private set => SetProperty(ref _latestVersion, value); }
     public string ReleaseNotes { get => _releaseNotes; private set => SetProperty(ref _releaseNotes, value); }
     public string UpdateStatus { get => _updateStatus; private set => SetProperty(ref _updateStatus, value); }
     public double UpdateProgress { get => _updateProgress; private set => SetProperty(ref _updateProgress, value); }
     public bool HasUpdate { get => _hasUpdate; private set { if (SetProperty(ref _hasUpdate, value)) { OnPropertyChanged(nameof(UpdateButtonText)); RefreshCommands(); } } }
-    public string UpdateButtonText => HasUpdate ? "Установить обновление" : "Обновлений нет";
+    public string UpdateButtonText => !HasUpdate ? "Обновлений нет" :
+        LatestVersion == CurrentVersion ? "Восстановить" : "Обновить";
     public string AppCurrentVersion { get => _appCurrentVersion; private set => SetProperty(ref _appCurrentVersion, value); }
     public string AppLatestVersion { get => _appLatestVersion; private set => SetProperty(ref _appLatestVersion, value); }
     public string AppReleaseNotes { get => _appReleaseNotes; private set => SetProperty(ref _appReleaseNotes, value); }
@@ -192,7 +224,7 @@ public sealed class MainViewModel : ViewModelBase
             RefreshCommands();
         }
     }
-    public string AppUpdateButtonText => HasAppUpdate ? "Обновить и перезапустить" : "Обновлений нет";
+    public string AppUpdateButtonText => HasAppUpdate ? "Обновить" : "Обновлений нет";
     public string TelegramProxyCurrentVersion
     {
         get => _telegramProxyCurrentVersion;
@@ -219,7 +251,7 @@ public sealed class MainViewModel : ViewModelBase
             RefreshCommands();
         }
     }
-    public string TelegramProxyUpdateButtonText => HasTelegramProxyUpdate ? _telegramProxy.IsInstalled ? "Установить обновление" : "Установить прокси" : "Обновлений нет";
+    public string TelegramProxyUpdateButtonText => HasTelegramProxyUpdate ? _telegramProxy.IsInstalled ? "Обновить" : "Установить" : "Обновлений нет";
     public string YouTubeStatus { get => _youTubeStatus; private set => SetProperty(ref _youTubeStatus, value); }
     public string DiscordStatus { get => _discordStatus; private set => SetProperty(ref _discordStatus, value); }
     public string ListContent { get => _listContent; set => SetProperty(ref _listContent, value); }
@@ -251,13 +283,18 @@ public sealed class MainViewModel : ViewModelBase
         set
         {
             if (!SetProperty(ref _searchText, value)) return;
+            var selected = SelectedStrategy;
             FilteredStrategies.Clear();
             foreach (var strategy in Strategies.Where(x => string.IsNullOrWhiteSpace(value) || x.Name.Contains(value, StringComparison.OrdinalIgnoreCase))) FilteredStrategies.Add(strategy);
+            SelectedStrategy = selected != null && FilteredStrategies.Contains(selected)
+                ? selected : FilteredStrategies.FirstOrDefault(x => x.FileName == Settings.SelectedStrategy) ?? FilteredStrategies.FirstOrDefault();
         }
     }
 
     public async Task InitializeAsync()
     {
+        _statusTimer.Start();
+        _updateTimer.Start();
         RefreshRunningStatus();
         try
         {
@@ -268,8 +305,9 @@ public sealed class MainViewModel : ViewModelBase
                 var match = Strategies.FirstOrDefault(x => Path.GetFileNameWithoutExtension(x.FileName).Equals(installed, StringComparison.OrdinalIgnoreCase));
                 if (match != null) SelectedStrategy = match;
             }
-            Settings.IpSetMode = _strategies.GetIpSetMode();
-            await _telegramProxy.ApplyAutoStartAsync(Settings.TelegramProxyAutoStart);
+            if (File.Exists(Path.Combine(_strategies.ListsPath, "ipset-all.txt"))) Settings.IpSetMode = _strategies.GetIpSetMode();
+            try { await _telegramProxy.ApplyAutoStartAsync(Settings.TelegramProxyAutoStart); }
+            catch (Exception ex) { _log.Error("Не удалось настроить автозапуск прокси. " + ex.Message); }
             _log.Info($"Zapret Control {AppCurrentVersion} запущен. Ядро {CurrentVersion}.");
             if (Settings.TelegramProxyAutoStart && !TelegramProxyIsRunning) await TelegramProxyStartStopAsync();
             await AutoUpdateAsync();
@@ -277,21 +315,34 @@ public sealed class MainViewModel : ViewModelBase
         catch (Exception ex) { _log.Error("Инициализация: " + ex.Message); }
     }
 
+    private static string PreviousCheck(DateTime? date) => date.HasValue
+        ? $"Последняя проверка {date.Value.ToLocalTime():dd.MM.yyyy в HH:mm}" : "Проверка ещё не выполнялась.";
+
+    private async Task CheckAllUpdatesAsync()
+    {
+        // A failure in one repository must not prevent checks of the other components.
+        await CheckAppUpdatesAsync(true);
+        await CheckUpdatesAsync(true);
+        await CheckTelegramProxyUpdatesAsync(true);
+    }
+
     private async Task AutoUpdateAsync()
     {
         if (!Settings.CheckForUpdates || IsBusy) return;
-        if (!Settings.LastUpdateCheck.HasValue || (DateTime.UtcNow - Settings.LastUpdateCheck.Value).TotalHours >= 6)
+        if (!Settings.LastUpdateCheck.HasValue || (DateTime.UtcNow - Settings.LastUpdateCheck.Value).TotalHours >= 6 || _strategies.NeedsRepair() || UpdateService.IsNewer(LatestVersion, CurrentVersion) && LatestVersion != "—" && _latestRelease == null)
         {
             await CheckUpdatesAsync(true);
             if (HasUpdate && Settings.AutoInstallUpdates && !IsBusy) await InstallUpdateAsync();
         }
-        if (_telegramProxy.IsInstalled && !IsBusy && (!Settings.LastTelegramProxyUpdateCheck.HasValue || (DateTime.UtcNow - Settings.LastTelegramProxyUpdateCheck.Value).TotalHours >= 6))
+        if (_telegramProxy.IsInstalled && !IsBusy && (!Settings.LastTelegramProxyUpdateCheck.HasValue ||
+            (DateTime.UtcNow - Settings.LastTelegramProxyUpdateCheck.Value).TotalHours >= 6 ||
+            _latestTelegramProxyRelease == null && UpdateService.IsNewer(TelegramProxyLatestVersion, TelegramProxyCurrentVersion)))
         {
             await CheckTelegramProxyUpdatesAsync(true);
             if (HasTelegramProxyUpdate && Settings.AutoInstallUpdates && !IsBusy) await InstallTelegramProxyUpdateAsync();
         }
         if (IsBusy) return;
-        if (!Settings.LastAppUpdateCheck.HasValue || (DateTime.UtcNow - Settings.LastAppUpdateCheck.Value).TotalHours >= 6)
+        if (!Settings.LastAppUpdateCheck.HasValue || (DateTime.UtcNow - Settings.LastAppUpdateCheck.Value).TotalHours >= 6 || AppLatestVersion != "—" && UpdateService.IsNewer(AppLatestVersion, AppCurrentVersion) && _latestAppRelease == null)
         {
             await CheckAppUpdatesAsync(true);
             if (HasAppUpdate && Settings.AutoInstallUpdates && !IsBusy) await InstallAppUpdateAsync();
@@ -306,14 +357,13 @@ public sealed class MainViewModel : ViewModelBase
 
     private async Task StartSelectedAsync()
     {
-        if (SelectedStrategy == null) return;
-        await RunBusy("Запускаем " + SelectedStrategy.Name + "…", async () =>
+        await RunBusy("Запускаем обход…", async () =>
         {
             ValidateAndSaveSettings();
-            await _zapret.StartAsync(SelectedStrategy, Settings);
+            await _zapret.StartAsync(SelectedStrategy!, Settings);
             RefreshRunningStatus();
-            _ = CheckConnectionsAsync();
         });
+        if (IsRunning) _ = RefreshConnectionsAsync();
     }
 
     internal async Task ToggleAllAsync()
@@ -334,9 +384,9 @@ public sealed class MainViewModel : ViewModelBase
 
     private async Task StartAllAsync() => await RunBusy("Запускаем обход и Telegram-прокси…", async () =>
     {
-        if (SelectedStrategy == null) return;
         ValidateAndSaveSettings();
-        if (!IsRunning) await _zapret.StartAsync(SelectedStrategy, Settings);
+        if (!IsRunning) await _zapret.StartAsync(SelectedStrategy!, Settings);
+        _ = RefreshConnectionsAsync();
         await EnsureTelegramProxyInstalledAsync();
         if (!TelegramProxyIsRunning) await _telegramProxy.StartAsync(Settings);
         RefreshRunningStatus();
@@ -361,13 +411,12 @@ public sealed class MainViewModel : ViewModelBase
     {
         if (_telegramProxy.IsInstalled && _telegramProxy.IsIntegrated) return;
         var wasRunning = _telegramProxy.IsRunning;
-        if (wasRunning) await _telegramProxy.StopAsync();
         TelegramProxyUpdateStatus = "Скачиваем интегрированный движок на основе релиза Flowseal…";
         TelegramProxyUpdateProgress = 0;
         var release = await _telegramProxyUpdates.CheckAsync();
         SetTelegramProxyRelease(release);
         var progress = new Progress<double>(value => TelegramProxyUpdateProgress = value);
-        await _telegramProxyUpdates.InstallAsync(release, progress);
+        await _telegramProxyUpdates.InstallAsync(release, progress, restartSettings: wasRunning ? Settings : null);
         TelegramProxyCurrentVersion = _telegramProxy.GetInstalledVersion();
         HasTelegramProxyUpdate = false;
         Settings.LastTelegramProxyUpdateCheck = DateTime.UtcNow;
@@ -375,7 +424,6 @@ public sealed class MainViewModel : ViewModelBase
         _settingsService.Save(Settings);
         TelegramProxyUpdateStatus = $"Интегрированный Telegram-прокси {TelegramProxyCurrentVersion} установлен.";
         _log.Info(TelegramProxyUpdateStatus);
-        if (wasRunning) await _telegramProxy.StartAsync(Settings);
     }
 
     private void OpenInTelegram()
@@ -386,9 +434,8 @@ public sealed class MainViewModel : ViewModelBase
 
     private async Task RestartAsync() => await RunBusy("Перезапускаем обход…", async () =>
     {
-        if (SelectedStrategy == null) return;
         ValidateAndSaveSettings();
-        await _zapret.StartAsync(SelectedStrategy, Settings);
+        await _zapret.StartAsync(SelectedStrategy!, Settings);
         RefreshRunningStatus();
     });
 
@@ -405,14 +452,16 @@ public sealed class MainViewModel : ViewModelBase
         var shouldRun = IsRunning || Settings.AutoStart;
         var restartProxy = TelegramProxyIsRunning;
         ValidateAndSaveSettings();
-        if (IsRunning) await _zapret.StopAsync();
-        if (restartProxy) await _telegramProxy.StopAsync();
-        if (!Settings.AutoStart) await _zapret.DeleteServiceAsync();
-        _strategies.ApplySettings(Settings);
+        if (shouldRun) await _zapret.StartAsync(SelectedStrategy!, Settings);
+        else
+        {
+            _strategies.ApplySettings(Settings);
+            await _zapret.DeleteServiceAsync();
+        }
         await _telegramProxy.ApplyAutoStartAsync(Settings.TelegramProxyAutoStart);
-        if (shouldRun && SelectedStrategy != null) await _zapret.StartAsync(SelectedStrategy, Settings);
         if (restartProxy)
         {
+            await _telegramProxy.StopAsync();
             await EnsureTelegramProxyInstalledAsync();
             await _telegramProxy.StartAsync(Settings);
         }
@@ -423,7 +472,9 @@ public sealed class MainViewModel : ViewModelBase
 
     private void ValidateAndSaveSettings()
     {
-        if (SelectedStrategy == null) throw new InvalidOperationException("Выберите стратегию.");
+        if (SelectedStrategy == null) throw new InvalidOperationException(Strategies.Count == 0
+            ? "Стратегии не найдены. Проверьте обновления ядра на странице «Обновления»."
+            : "Выберите стратегию на странице «Стратегии».");
         StrategyService.ValidatePortRange(Settings.GameTcpPorts);
         StrategyService.ValidatePortRange(Settings.GameUdpPorts);
         if (Settings.TelegramProxyPort is < 1 or > 65535) throw new ArgumentException("Порт Telegram-прокси должен быть от 1 до 65535.");
@@ -436,18 +487,21 @@ public sealed class MainViewModel : ViewModelBase
         await RunBusy("Проверяем релизы GitHub…", async () =>
         {
             UpdateStatus = "Запрашиваем последний релиз Flowseal…";
+            HasUpdate = false;
             UpdateProgress = 0;
             var release = await _updates.CheckAsync();
             _latestRelease = release;
             LatestVersion = release.Version;
             ReleaseNotes = string.IsNullOrWhiteSpace(release.Notes) ? "Автор не добавил описание релиза." : release.Notes;
-            HasUpdate = UpdateService.IsNewer(release.Version, CurrentVersion);
+            var repair = CurrentVersion == release.Version && _strategies.NeedsRepair();
+            HasUpdate = repair || UpdateService.IsNewer(release.Version, CurrentVersion);
             Settings.LastUpdateCheck = DateTime.UtcNow;
             Settings.LatestVersion = release.Version;
             _settingsService.Save(Settings);
-            UpdateStatus = HasUpdate ? $"Доступна новая версия {release.Version}." : $"Установлена последняя версия {CurrentVersion}.";
+            UpdateStatus = repair ? "Часть файлов ядра отсутствует. Можно восстановить текущую версию с сохранением списков."
+                : HasUpdate ? $"Доступна новая версия {release.Version}." : $"Установлена последняя версия {CurrentVersion}.";
             _log.Info(UpdateStatus);
-        }, !automatic);
+        }, !automatic, message => UpdateStatus = message);
     }
 
     private async Task InstallUpdateAsync()
@@ -455,26 +509,26 @@ public sealed class MainViewModel : ViewModelBase
         if (_latestRelease == null || !HasUpdate) return;
         await RunBusy("Обновляем ядро zapret…", async () =>
         {
-            var wasRunning = IsRunning;
+            var restart = _zapret.IsRunning || Settings.AutoStart;
             var selectedFile = SelectedStrategy?.FileName ?? Settings.SelectedStrategy;
+            Settings.SelectedStrategy = selectedFile;
             UpdateStatus = "Скачиваем и проверяем официальный ZIP-релиз…";
             UpdateProgress = 0;
-            if (wasRunning) await _zapret.StopAsync();
             var progress = new Progress<double>(value => UpdateProgress = value);
-            await _updates.InstallAsync(_latestRelease, _strategies.EnginePath, progress);
+            await _updates.InstallAsync(_latestRelease, _strategies.EnginePath, progress,
+                settings: Settings, runtime: restart ? _zapret : null);
             CurrentVersion = _strategies.GetCoreVersion();
+            OnPropertyChanged(nameof(UsesZapret2));
+            OnPropertyChanged(nameof(StatusDescription));
             ReloadStrategies(selectedFile);
-            _strategies.ApplySettings(Settings);
             HasUpdate = false;
             UpdateStatus = $"Ядро {CurrentVersion} установлено. Пользовательские списки сохранены.";
+            if (SelectedStrategy != null && !string.Equals(selectedFile, SelectedStrategy.FileName, StringComparison.OrdinalIgnoreCase))
+                UpdateStatus += $" Стратегия больше не входит в релиз. Выбрана {SelectedStrategy.Name}.";
+            if (restart) UpdateStatus += " Обход перезапущен.";
             _log.Info(UpdateStatus);
-            if (wasRunning || Settings.AutoStart)
-            {
-                if (SelectedStrategy != null) await _zapret.StartAsync(SelectedStrategy, Settings);
-                UpdateStatus += " Обход перезапущен.";
-            }
             RefreshRunningStatus();
-        }, true);
+        }, true, message => UpdateStatus = message);
     }
 
     private async Task CheckAppUpdatesAsync(bool automatic)
@@ -482,6 +536,7 @@ public sealed class MainViewModel : ViewModelBase
         await RunBusy("Проверяем обновления приложения…", async () =>
         {
             AppUpdateStatus = "Запрашиваем последний релиз Zapret Control…";
+            HasAppUpdate = false;
             AppUpdateProgress = 0;
             var release = await _appUpdates.CheckAsync();
             _latestAppRelease = release;
@@ -491,9 +546,10 @@ public sealed class MainViewModel : ViewModelBase
             Settings.LastAppUpdateCheck = DateTime.UtcNow;
             Settings.LatestAppVersion = release.Version;
             _settingsService.Save(Settings);
-            AppUpdateStatus = HasAppUpdate ? $"Доступна новая версия {release.Version}." : $"Установлена последняя версия {AppCurrentVersion}.";
+            AppUpdateStatus = HasAppUpdate ? "Доступно обновление. Приложение перезапустится."
+                : release.Version == AppCurrentVersion ? "Установлена последняя версия." : "Локальная версия новее опубликованной на GitHub.";
             _log.Info("Zapret Control: " + AppUpdateStatus);
-        }, !automatic);
+        }, !automatic, message => AppUpdateStatus = message);
     }
 
     private async Task InstallAppUpdateAsync()
@@ -508,7 +564,7 @@ public sealed class MainViewModel : ViewModelBase
             AppUpdateStatus = $"Версия {_latestAppRelease.Version} готова. Приложение перезапустится.";
             _appUpdates.StartUpdater(prepared);
             RestartRequested?.Invoke();
-        }, true);
+        }, true, message => AppUpdateStatus = message);
     }
 
     private async Task CheckTelegramProxyUpdatesAsync(bool automatic)
@@ -516,6 +572,7 @@ public sealed class MainViewModel : ViewModelBase
         await RunBusy("Проверяем Telegram-прокси…", async () =>
         {
             TelegramProxyUpdateStatus = "Запрашиваем последний релиз tg-ws-proxy…";
+            HasTelegramProxyUpdate = false;
             TelegramProxyUpdateProgress = 0;
             var release = await _telegramProxyUpdates.CheckAsync();
             SetTelegramProxyRelease(release);
@@ -525,7 +582,7 @@ public sealed class MainViewModel : ViewModelBase
             _settingsService.Save(Settings);
             TelegramProxyUpdateStatus = HasTelegramProxyUpdate ? $"Доступна версия {release.Version}." : $"Установлена последняя версия {TelegramProxyCurrentVersion}.";
             _log.Info("Telegram-прокси: " + TelegramProxyUpdateStatus);
-        }, !automatic);
+        }, !automatic, message => TelegramProxyUpdateStatus = message);
     }
 
     private void SetTelegramProxyRelease(ReleaseInfo release)
@@ -543,28 +600,24 @@ public sealed class MainViewModel : ViewModelBase
             var wasRunning = TelegramProxyIsRunning;
             TelegramProxyUpdateStatus = "Скачиваем и проверяем интегрированный EXE-движок…";
             TelegramProxyUpdateProgress = 0;
-            if (wasRunning) await _telegramProxy.StopAsync();
             var progress = new Progress<double>(value => TelegramProxyUpdateProgress = value);
-            await _telegramProxyUpdates.InstallAsync(_latestTelegramProxyRelease, progress);
+            await _telegramProxyUpdates.InstallAsync(_latestTelegramProxyRelease, progress, restartSettings: wasRunning ? Settings : null);
             TelegramProxyCurrentVersion = _telegramProxy.GetInstalledVersion();
             HasTelegramProxyUpdate = false;
             TelegramProxyUpdateStatus = $"Telegram-прокси {TelegramProxyCurrentVersion} установлен. Настройки и секрет сохранены.";
             _log.Info(TelegramProxyUpdateStatus);
-            if (wasRunning)
-            {
-                await _telegramProxy.StartAsync(Settings);
-                TelegramProxyUpdateStatus += " Прокси перезапущен.";
-            }
+            if (wasRunning) TelegramProxyUpdateStatus += " Прокси перезапущен.";
             RefreshRunningStatus();
-        }, true);
+        }, true, message => TelegramProxyUpdateStatus = message);
     }
 
     private void ReloadStrategies(string selectedFile)
     {
+        SearchText = "";
         Strategies.Clear();
         FilteredStrategies.Clear();
         foreach (var strategy in _strategies.LoadStrategies()) { Strategies.Add(strategy); FilteredStrategies.Add(strategy); }
-        SelectedStrategy = Strategies.FirstOrDefault(x => x.FileName == selectedFile) ?? Strategies.FirstOrDefault();
+        SelectedStrategy = Strategies.FirstOrDefault(x => x.FileName.Equals(selectedFile, StringComparison.OrdinalIgnoreCase)) ?? Strategies.FirstOrDefault();
         if (SelectedStrategy != null) Settings.SelectedStrategy = SelectedStrategy.FileName;
         _settingsService.Save(Settings);
     }
@@ -576,7 +629,9 @@ public sealed class MainViewModel : ViewModelBase
         _log.Info("Диагностика завершена.");
     });
 
-    private async Task CheckConnectionsAsync() => await RunBusy("Проверяем доступность сервисов…", async () =>
+    private Task CheckConnectionsAsync() => RunBusy("Проверяем доступность сервисов…", RefreshConnectionsAsync);
+
+    private async Task RefreshConnectionsAsync()
     {
         YouTubeStatus = DiscordStatus = "Проверка…";
         var youtube = DiagnosticsService.CheckConnectionAsync("YouTube");
@@ -584,7 +639,7 @@ public sealed class MainViewModel : ViewModelBase
         await Task.WhenAll(youtube, discord);
         YouTubeStatus = youtube.Result.Text;
         DiscordStatus = discord.Result.Text;
-    }, true);
+    }
 
     private async Task SaveListAsync() => await RunBusy("Сохраняем список…", async () =>
     {
@@ -608,7 +663,7 @@ public sealed class MainViewModel : ViewModelBase
         TelegramProxyIsRunning = _telegramProxy.IsRunning;
     }
 
-    private async Task RunBusy(string text, Func<Task> action, bool showErrors = true)
+    private async Task RunBusy(string text, Func<Task> action, bool showErrors = true, Action<string>? onError = null)
     {
         if (IsBusy) return;
         IsBusy = true;
@@ -617,6 +672,7 @@ public sealed class MainViewModel : ViewModelBase
         catch (Exception ex)
         {
             _log.Error(text + " " + ex.Message);
+            onError?.Invoke("Ошибка. " + ex.Message);
             if (showErrors) ShowError("Операция не выполнена", ex);
         }
         finally { IsBusy = false; BusyText = ""; RefreshRunningStatus(); }
@@ -627,6 +683,9 @@ public sealed class MainViewModel : ViewModelBase
         if (StartStopCommand is null) return;
         StartStopCommand.RaiseCanExecuteChanged();
         StartAllCommand.RaiseCanExecuteChanged();
+        CheckAllUpdatesCommand.RaiseCanExecuteChanged();
+        OnPropertyChanged(nameof(AllAction));
+        OnPropertyChanged(nameof(AllGlyph));
         RestartCommand.RaiseCanExecuteChanged();
         ApplyStrategyCommand.RaiseCanExecuteChanged();
         TelegramProxyStartStopCommand.RaiseCanExecuteChanged();

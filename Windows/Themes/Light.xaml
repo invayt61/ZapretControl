@@ -1,0 +1,22 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <SolidColorBrush x:Key="PaperBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="WindowBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="CardBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="BorderBrush" Color="#000000"/>
+    <SolidColorBrush x:Key="TextBrush" Color="#000000"/>
+    <SolidColorBrush x:Key="MutedBrush" Color="#414141"/>
+    <SolidColorBrush x:Key="AccentBrush" Color="#000000"/>
+    <SolidColorBrush x:Key="SuccessBrush" Color="#146E31"/>
+    <SolidColorBrush x:Key="DangerBrush" Color="#A1150D"/>
+    <SolidColorBrush x:Key="WarningBrush" Color="#915000"/>
+    <SolidColorBrush x:Key="SecondaryBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="InputBrush" Color="#FFFFFF"/>
+    <SolidColorBrush x:Key="LinkBrush" Color="#000000"/>
+    <SolidColorBrush x:Key="NavBrush" Color="#202020"/>
+    <SolidColorBrush x:Key="HoverBrush" Color="#DDDDDD"/>
+    <SolidColorBrush x:Key="ChoiceBrush" Color="#DCDCDC"/>
+    <SolidColorBrush x:Key="LogBrush" Color="#161616"/>
+    <SolidColorBrush x:Key="InfoBrush" Color="#F1F1F1"/>
+    <SolidColorBrush x:Key="ScrollBrush" Color="#151515"/>
+</ResourceDictionary>

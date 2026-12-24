@@ -12,18 +12,20 @@ public sealed class TelegramProxyService
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly LogService _log;
+    private readonly string? _migrationRoot;
 
     public TelegramProxyService(LogService log, string? rootPath = null)
     {
         _log = log;
         RootPath = rootPath ?? Path.Combine(AppContext.BaseDirectory, "telegram-proxy");
+        // An isolated verification must never stop the user's real proxy.
+        if (rootPath != null) _migrationRoot = Path.GetFullPath(Path.Combine(rootPath, "..")) + Path.DirectorySeparatorChar;
     }
 
     public string RootPath { get; }
     public string ExecutablePath => Path.Combine(RootPath, "TgWsProxy.exe");
     public string DataPath => Path.Combine(RootPath, "TgWsProxy_data");
     public string ConfigPath => Path.Combine(DataPath, "config.json");
-    public string LogPath => Path.Combine(DataPath, "proxy.log");
     public string VersionPath => Path.Combine(RootPath, "version.txt");
     public string IntegratedMarkerPath => Path.Combine(RootPath, "integrated-engine.marker");
     public bool IsInstalled => File.Exists(ExecutablePath);
@@ -33,13 +35,12 @@ public sealed class TelegramProxyService
     {
         get
         {
+            var running = false;
             foreach (var process in FindProcesses())
             {
-                var running = !process.HasExited;
-                process.Dispose();
-                if (running) return true;
+                using (process) running |= !process.HasExited;
             }
-            return false;
+            return running;
         }
     }
 
@@ -108,7 +109,8 @@ public sealed class TelegramProxyService
             try
             {
                 var path = process.MainModule?.FileName;
-                if (string.Equals(path, ExecutablePath, StringComparison.OrdinalIgnoreCase)) continue;
+                if (path == null || string.Equals(path, ExecutablePath, StringComparison.OrdinalIgnoreCase)) continue;
+                if (_migrationRoot != null && !path.StartsWith(_migrationRoot, StringComparison.OrdinalIgnoreCase)) continue;
                 process.Kill(true);
                 await process.WaitForExitAsync();
                 _log.Info("Предыдущая копия Telegram-прокси остановлена.");
@@ -153,7 +155,10 @@ public sealed class TelegramProxyService
         if (string.IsNullOrWhiteSpace(secret)) throw new InvalidDataException("В настройках прокси не найден секрет.");
         if (host is "0.0.0.0" or "::") host = "127.0.0.1";
         if (host.Contains(':') && !host.StartsWith('[')) host = "[" + host + "]";
-        return $"tg://proxy?server={Uri.EscapeDataString(host)}&port={port}&secret=dd{secret}";
+        var domain = root.TryGetProperty("fake_tls_domain", out var tls) ? tls.GetString()?.Trim() : null;
+        var linkSecret = string.IsNullOrEmpty(domain) ? "dd" + secret
+            : "ee" + secret + Convert.ToHexString(Encoding.ASCII.GetBytes(domain)).ToLowerInvariant();
+        return $"tg://proxy?server={Uri.EscapeDataString(host)}&port={port}&secret={linkSecret}";
     }
 
     public void PrepareConfiguration(int port = 1443)
@@ -199,8 +204,7 @@ public sealed class TelegramProxyService
         if (root.TryGetProperty("verbose", out var verbose) && verbose.GetBoolean()) startInfo.ArgumentList.Add("--verbose");
         AddDomains(startInfo, root, "cfproxy_user_domain", "cfproxy_user_domain_enabled", "--cfproxy-domain");
         AddDomains(startInfo, root, "cfproxy_worker_domain", "cfproxy_worker_enabled", "--cfproxy-worker-domain");
-        Add("--log-file", LogPath);
-        if (root.TryGetProperty("log_max_mb", out var logMax)) Add("--log-max-mb", logMax.GetDouble().ToString(System.Globalization.CultureInfo.InvariantCulture));
+        // The engine's file logger includes the secret. Only collect redirected, redacted output.
     }
 
     private static void AddDomains(ProcessStartInfo startInfo, JsonElement root, string property, string enabledProperty, string argument)
@@ -222,8 +226,8 @@ public sealed class TelegramProxyService
         {
             string? path = null;
             try { path = process.MainModule?.FileName; }
-            catch { process.Dispose(); }
-            if (path == null) continue;
+            catch { }
+            if (path == null) { process.Dispose(); continue; }
             if (string.Equals(Path.GetFullPath(path), Path.GetFullPath(ExecutablePath), StringComparison.OrdinalIgnoreCase)) yield return process;
             else process.Dispose();
         }

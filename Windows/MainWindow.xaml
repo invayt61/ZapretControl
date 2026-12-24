@@ -3,338 +3,608 @@
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         xmlns:local="clr-namespace:ZapretControl"
         xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
-        Title="Zapret Control" Width="1180" Height="780" MinWidth="1040" MinHeight="680"
-        Background="{StaticResource WindowBrush}" WindowStyle="None" ResizeMode="CanResize" WindowStartupLocation="CenterScreen">
+        Title="Zapret Control" Width="1180" Height="780" MinWidth="900" MinHeight="580"
+        Foreground="{DynamicResource TextBrush}" FontFamily="Segoe UI Variable Text, Segoe UI" FontSize="14" TextOptions.TextFormattingMode="Display" UseLayoutRounding="True" Background="Black" KeyDown="DesktopKeyDown" WindowStyle="None" ResizeMode="CanResize" WindowStartupLocation="CenterScreen">
     <shell:WindowChrome.WindowChrome>
         <shell:WindowChrome CaptionHeight="0" GlassFrameThickness="0" ResizeBorderThickness="6" NonClientFrameEdges="None" UseAeroCaptionButtons="False" />
     </shell:WindowChrome.WindowChrome>
     <Window.Resources>
         <local:PageVisibilityConverter x:Key="PageVisibility" />
+        <local:InverseBooleanConverter x:Key="NotBusy" />
         <Style x:Key="Page" TargetType="Grid">
             <Setter Property="Visibility" Value="Collapsed" />
         </Style>
-        <Style x:Key="WindowButton" TargetType="Button">
-            <Setter Property="Width" Value="46" />
-            <Setter Property="Height" Value="42" />
-            <Setter Property="Background" Value="Transparent" />
-            <Setter Property="Foreground" Value="{StaticResource MutedBrush}" />
-            <Setter Property="BorderThickness" Value="0" />
-            <Setter Property="FontFamily" Value="Segoe UI" />
-            <Setter Property="FontSize" Value="18" />
-            <Setter Property="Focusable" Value="False" />
+        <Style x:Key="DiagnosticDot" TargetType="Ellipse">
+            <Setter Property="Width" Value="10" /><Setter Property="Height" Value="10" /><Setter Property="Fill" Value="{DynamicResource SuccessBrush}" />
+            <Style.Triggers>
+                <DataTrigger Binding="{Binding Status}" Value="warning"><Setter Property="Fill" Value="{DynamicResource WarningBrush}" /></DataTrigger>
+                <DataTrigger Binding="{Binding Status}" Value="error"><Setter Property="Fill" Value="{DynamicResource DangerBrush}" /></DataTrigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="SmallButton" TargetType="Button" BasedOn="{StaticResource SecondaryButton}">
+            <Setter Property="FontSize" Value="13" /><Setter Property="Padding" Value="14,9" />
+        </Style>
+        <Style x:Key="Version" TargetType="TextBlock" BasedOn="{StaticResource SectionTitle}">
+            <Setter Property="FontSize" Value="15" /><Setter Property="Margin" Value="0,4,0,0" />
+        </Style>
+        <Style x:Key="ServiceStatus" TargetType="TextBlock" BasedOn="{StaticResource Hint}">
+            <Setter Property="VerticalAlignment" Value="Center" /><Setter Property="HorizontalAlignment" Value="Right" />
+            <Style.Triggers>
+                <Trigger Property="Text" Value="Доступен"><Setter Property="Foreground" Value="{DynamicResource SuccessBrush}" /></Trigger>
+                <Trigger Property="Text" Value="Нет ответа"><Setter Property="Foreground" Value="{DynamicResource WarningBrush}" /></Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="UpdateProgress" TargetType="ProgressBar">
+            <Setter Property="Background" Value="{DynamicResource SecondaryBrush}" /><Setter Property="Foreground" Value="{DynamicResource AccentBrush}" />
+            <Setter Property="BorderThickness" Value="0" /><Setter Property="Height" Value="4" /><Setter Property="Margin" Value="0,8,0,0" />
+            <Style.Triggers>
+                <Trigger Property="Value" Value="0"><Setter Property="Visibility" Value="Collapsed" /></Trigger>
+                <Trigger Property="Value" Value="100"><Setter Property="Visibility" Value="Collapsed" /></Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style x:Key="Notes" TargetType="Expander">
             <Setter Property="Template">
                 <Setter.Value>
-                    <ControlTemplate TargetType="Button">
-                        <Border x:Name="B" Background="{TemplateBinding Background}"><ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
-                        <ControlTemplate.Triggers><Trigger Property="IsMouseOver" Value="True"><Setter TargetName="B" Property="Background" Value="#242C3D" /><Setter Property="Foreground" Value="White" /></Trigger></ControlTemplate.Triggers>
+                    <ControlTemplate TargetType="Expander">
+                        <StackPanel>
+                            <ToggleButton IsChecked="{Binding IsExpanded, Mode=TwoWay, RelativeSource={RelativeSource TemplatedParent}}" HorizontalAlignment="Left" Cursor="Hand">
+                                <ToggleButton.Template>
+                                    <ControlTemplate TargetType="ToggleButton">
+                                        <StackPanel Orientation="Horizontal" Background="Transparent">
+                                            <TextBlock Text="Что нового" FontSize="12" Foreground="{DynamicResource LinkBrush}" />
+                                            <TextBlock x:Name="Arrow" Style="{StaticResource Glyph}" Text="&#xE70D;" FontSize="10" Margin="6,2,0,0" Foreground="{DynamicResource LinkBrush}"/>
+                                        </StackPanel>
+                                        <ControlTemplate.Triggers><Trigger Property="IsChecked" Value="True"><Setter TargetName="Arrow" Property="Text" Value="&#xE70E;" /></Trigger></ControlTemplate.Triggers>
+                                    </ControlTemplate>
+                                </ToggleButton.Template>
+                            </ToggleButton>
+                            <ContentPresenter x:Name="Details" Visibility="Collapsed" Margin="0,10,0,0" />
+                        </StackPanel>
+                        <ControlTemplate.Triggers><Trigger Property="IsExpanded" Value="True"><Setter TargetName="Details" Property="Visibility" Value="Visible" /></Trigger></ControlTemplate.Triggers>
                     </ControlTemplate>
                 </Setter.Value>
             </Setter>
         </Style>
-        <Style x:Key="StatusDot" TargetType="Ellipse">
-            <Setter Property="Width" Value="10" /><Setter Property="Height" Value="10" /><Setter Property="Fill" Value="{StaticResource DangerBrush}" />
-            <Style.Triggers><DataTrigger Binding="{Binding IsRunning}" Value="True"><Setter Property="Fill" Value="{StaticResource SuccessBrush}" /></DataTrigger></Style.Triggers>
+        <DrawingBrush x:Key="Checks" TileMode="Tile" Viewport="0,0,2,2" ViewportUnits="Absolute" Viewbox="0,0,2,2" ViewboxUnits="Absolute">
+            <DrawingBrush.Drawing>
+                <GeometryDrawing Brush="Black" Geometry="M0 0H1V1H0Z M1 1H2V2H1Z"/>
+            </DrawingBrush.Drawing>
+        </DrawingBrush>
+        <DrawingBrush x:Key="Stripes" TileMode="Tile" Viewport="0,0,4,4" ViewportUnits="Absolute" Viewbox="0,0,4,4" ViewboxUnits="Absolute">
+            <DrawingBrush.Drawing>
+                <GeometryDrawing Brush="Black" Geometry="M0 0H4V2H0Z"/>
+            </DrawingBrush.Drawing>
+        </DrawingBrush>
+        <Style x:Key="Bare" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+                            <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center"/>
+                        </Border>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
         </Style>
-        <Style x:Key="DiagnosticDot" TargetType="Ellipse">
-            <Setter Property="Width" Value="10" /><Setter Property="Height" Value="10" /><Setter Property="Fill" Value="{StaticResource SuccessBrush}" />
+        <Style x:Key="DesktopIcon" TargetType="Button" BasedOn="{StaticResource Bare}">
+            <Setter Property="Width" Value="146"/>
+            <Setter Property="Height" Value="135"/>
+            <Setter Property="AutomationProperties.Name" Value="{Binding Content,RelativeSource={RelativeSource Self}}"/>
+            <EventSetter Event="Click" Handler="Navigate"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Button">
+                        <StackPanel Background="Transparent" HorizontalAlignment="Center" VerticalAlignment="Center">
+                            <Image x:Name="Pic" Source="{Binding Tag,RelativeSource={RelativeSource TemplatedParent}}" Width="80" Height="80" Margin="0,0,0,12"/>
+                            <Border x:Name="Label" Background="White" HorizontalAlignment="Center" Padding="6,0,6,2">
+                                <TextBlock Text="{TemplateBinding Content}" FontFamily="{StaticResource Pixel}" FontSize="20"/>
+                            </Border>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Label" Property="Background" Value="Black"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                            <Trigger Property="IsKeyboardFocused" Value="True">
+                                <Setter TargetName="Label" Property="Background" Value="Black"/>
+                                <Setter Property="Foreground" Value="White"/>
+                            </Trigger>
+                            <Trigger Property="IsPressed" Value="True"><Setter TargetName="Pic" Property="Opacity" Value=".72"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+        <Style x:Key="CaptionButton" TargetType="Button" BasedOn="{StaticResource Bare}">
+            <Setter Property="Width" Value="35"/><Setter Property="Height" Value="30"/>
+            <Setter Property="FontFamily" Value="Segoe MDL2 Assets"/>
+            <Setter Property="FontSize" Value="13"/>
             <Style.Triggers>
-                <DataTrigger Binding="{Binding Status}" Value="warning"><Setter Property="Fill" Value="{StaticResource WarningBrush}" /></DataTrigger>
-                <DataTrigger Binding="{Binding Status}" Value="error"><Setter Property="Fill" Value="{StaticResource DangerBrush}" /></DataTrigger>
+                <Trigger Property="IsMouseOver" Value="True"><Setter Property="Foreground" Value="White"/><Setter Property="Background" Value="Black"/></Trigger>
+            </Style.Triggers>
+        </Style>
+        <Style TargetType="MenuItem">
+            <Setter Property="Foreground" Value="Black"/>
+            <Setter Property="FontFamily" Value="{StaticResource Pixel}"/>
+            <Setter Property="FontSize" Value="19"/>
+            <Setter Property="Padding" Value="12,3,14,4"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="MenuItem">
+                        <Grid>
+                            <Border x:Name="Bar" Background="White" Padding="{TemplateBinding Padding}">
+                                <ContentPresenter ContentSource="Header" RecognizesAccessKey="True" VerticalAlignment="Center"/>
+                            </Border>
+                            <Popup x:Name="PART_Popup" IsOpen="{Binding IsSubmenuOpen,RelativeSource={RelativeSource TemplatedParent}}" Placement="Bottom" Focusable="False">
+                                <Border Background="White" BorderBrush="Black" BorderThickness="2">
+                                    <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
+                                </Border>
+                            </Popup>
+                        </Grid>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Bar" Property="Background" Value="Black"/><Setter Property="Foreground" Value="White"/></Trigger>
+                            <Trigger Property="IsSubmenuOpen" Value="True"><Setter TargetName="Bar" Property="Background" Value="Black"/><Setter Property="Foreground" Value="White"/></Trigger>
+                            <Trigger Property="IsEnabled" Value="False"><Setter Property="Opacity" Value=".5"/></Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+                <Trigger Property="Role" Value="TopLevelHeader"><Setter Property="FontWeight" Value="Bold"/><Setter Property="FontSize" Value="20"/></Trigger>
             </Style.Triggers>
         </Style>
     </Window.Resources>
-    <Grid>
-        <Grid.RowDefinitions><RowDefinition Height="42" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-        <Border Grid.Row="0" Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown">
-            <Grid>
-                <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                <StackPanel Orientation="Horizontal" Margin="16,0" VerticalAlignment="Center">
-                    <Border Width="22" Height="22" CornerRadius="6" Background="{StaticResource AccentBrush}" Margin="0,0,9,0"><TextBlock Text="Z" FontWeight="Bold" FontSize="13" HorizontalAlignment="Center" VerticalAlignment="Center" /></Border>
-                    <TextBlock Text="Zapret Control" FontSize="13" FontWeight="SemiBold" VerticalAlignment="Center" />
-                    <TextBlock Text="  ·  неофициальный интерфейс" Foreground="{StaticResource MutedBrush}" FontSize="12" VerticalAlignment="Center" />
+    <Border Margin="8" CornerRadius="10" Background="White" ClipToBounds="True">
+        <Grid>
+            <Grid.RowDefinitions><RowDefinition Height="36"/><RowDefinition/></Grid.RowDefinitions>
+            <Grid Background="Transparent" MouseLeftButtonDown="TitleBar_MouseLeftButtonDown" Margin="7,0">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Left">
+                    <Button ToolTip="Панель управления" Style="{StaticResource Bare}" CommandParameter="0" Click="Navigate" Padding="3,0,4,0">
+                        <Image Source="{x:Static local:DesktopIcons.Logo}" Width="25" Height="25"/>
+                    </Button>
+                    <Menu Background="White" VerticalAlignment="Center">
+                        <MenuItem Header="_Файл">
+                            <MenuItem Header="Панель управления" Click="Navigate" CommandParameter="0"/>
+                            <MenuItem Header="Папка списков" Command="{Binding OpenListsFolderCommand}"/>
+                            <MenuItem Header="Свернуть в трей" Click="Close_Click"/>
+                            <MenuItem Header="Закрыть полностью" Click="Exit_Click"/>
+                        </MenuItem>
+                        <MenuItem Header="_Вид">
+                            <MenuItem Header="Рабочий стол    Esc" Click="ClosePanel"/>
+                            <MenuItem Header="Центрировать окно" Click="CenterPanel"/>
+                            <MenuItem Header="Сменить фон" Click="ChangeWallpaper"/>
+                        </MenuItem>
+                        <MenuItem Header="_Окна">
+                            <MenuItem Header="Управление" CommandParameter="0" Click="Navigate"/>
+                            <MenuItem Header="Стратегии" CommandParameter="1" Click="Navigate"/>
+                            <MenuItem Header="Списки" CommandParameter="2" Click="Navigate"/>
+                            <MenuItem Header="Обновления" CommandParameter="3" Click="Navigate"/>
+                            <MenuItem Header="Диагностика" CommandParameter="4" Click="Navigate"/>
+                            <MenuItem Header="Настройки" CommandParameter="5" Click="Navigate"/>
+                            <MenuItem Header="Журнал" CommandParameter="6" Click="Navigate"/>
+                            <MenuItem Header="Telegram" CommandParameter="7" Click="Navigate"/>
+                        </MenuItem>
+                        <MenuItem Header="_Действия">
+                            <MenuItem Header="{Binding AllAction}" Command="{Binding StartAllCommand}"/>
+                            <MenuItem Header="Перезапустить обход" Command="{Binding RestartCommand}"/>
+                            <MenuItem Header="Проверить обновления" Command="{Binding CheckAllUpdatesCommand}" Click="Navigate" CommandParameter="3"/>
+                            <MenuItem Header="Проект на GitHub" Command="{Binding OpenGitHubCommand}"/>
+                        </MenuItem>
+                    </Menu>
                 </StackPanel>
-                <StackPanel Grid.Column="1" Orientation="Horizontal" shell:WindowChrome.IsHitTestVisibleInChrome="True">
-                    <Button Style="{StaticResource WindowButton}" Content="–" Click="Minimize_Click" ToolTip="Свернуть" AutomationProperties.Name="Свернуть" />
-                    <Button Style="{StaticResource WindowButton}" Content="□" Click="Maximize_Click" ToolTip="Развернуть или восстановить" AutomationProperties.Name="Развернуть или восстановить" />
-                    <Button Style="{StaticResource WindowButton}" Content="×" Click="Close_Click" ToolTip="Закрыть" AutomationProperties.Name="Закрыть" />
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <TextBlock Text="{Binding BusyText}" Visibility="{Binding IsBusy,Converter={StaticResource PageVisibility},ConverterParameter=True}"
+                               MaxWidth="260" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Margin="0,0,15,0"/>
+                    <TextBlock x:Name="Clock" FontFamily="{StaticResource Pixel}" FontSize="20" VerticalAlignment="Center" Margin="0,0,12,2"/>
+                    <Button Style="{StaticResource CaptionButton}" Click="Minimize_Click" ToolTip="Свернуть" AutomationProperties.Name="Свернуть"><TextBlock FontFamily="Segoe MDL2 Assets" FontSize="13" Text="&#xE921;"/></Button>
+                    <Button Style="{StaticResource CaptionButton}" Click="Maximize_Click" ToolTip="Развернуть или восстановить" AutomationProperties.Name="Развернуть или восстановить"><TextBlock FontFamily="Segoe MDL2 Assets" FontSize="13" Text="&#xE922;"/></Button>
+                    <Button Style="{StaticResource CaptionButton}" Click="Close_Click" ToolTip="Скрыть в трей" AutomationProperties.Name="Скрыть в трей"><TextBlock FontFamily="Segoe MDL2 Assets" FontSize="13" Text="&#xE8BB;"/></Button>
                 </StackPanel>
             </Grid>
-        </Border>
-
-        <Grid Grid.Row="1">
-            <Grid.ColumnDefinitions><ColumnDefinition Width="218" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-            <Border Grid.Column="0" Background="{StaticResource SidebarBrush}" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,1,0">
-                <Grid>
-                    <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                    <StackPanel Margin="22,26,22,22">
-                        <TextBlock Text="ZAPRET" FontSize="25" FontWeight="Bold" />
-                        <TextBlock Text="CONTROL CENTER" FontSize="10" FontWeight="SemiBold" Foreground="#9D89FF" Margin="1,2,0,0" />
-                    </StackPanel>
-                    <StackPanel Grid.Row="1">
-                        <RadioButton Style="{StaticResource NavButton}" GroupName="Nav" IsChecked="True" Tag="0" Checked="Nav_Checked" Content="Главная" />
-                        <RadioButton Style="{StaticResource NavButton}" GroupName="Nav" Tag="1" Checked="Nav_Checked" Content="Стратегии" />
-                        <RadioButton Style="{StaticResource NavButton}" GroupName="Nav" Tag="2" Checked="Nav_Checked" Content="Мои списки" />
-                        <RadioButton Style="{StaticResource NavButton}" GroupName="Nav" Tag="3" Checked="Nav_Checked" Content="Обновления" />
-                        <RadioButton Style="{StaticResource NavButton}" GroupName="Nav" Tag="4" Checked="Nav_Checked" Content="Диагностика" />
-                        <RadioButton Style="{StaticResource NavButton}" GroupName="Nav" Tag="5" Checked="Nav_Checked" Content="Настройки" />
-                    </StackPanel>
-                    <StackPanel Grid.Row="2" Margin="22,0,22,20">
-                        <Border Background="#111924" CornerRadius="10" Padding="13">
-                            <StackPanel>
-                                <StackPanel Orientation="Horizontal"><Ellipse Style="{StaticResource StatusDot}" /><TextBlock Text="{Binding StatusText}" FontSize="12" Margin="8,0,0,0" /></StackPanel>
-                                <StackPanel Orientation="Horizontal" Margin="0,8,0,0"><Ellipse Style="{StaticResource TelegramStatusDot}" /><TextBlock Text="{Binding TelegramProxyShortStatusText}" FontSize="12" Margin="8,0,0,0" /></StackPanel>
-                                <TextBlock Text="Версия ядра" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,12,0,0" />
-                                <TextBlock Text="{Binding CurrentVersion, StringFormat='v{0}'}" FontSize="13" FontWeight="SemiBold" />
-                            </StackPanel>
+            <Border Grid.Row="1" Background="{DynamicResource PaperBrush}" CornerRadius="0,0,10,10" BorderBrush="Black" BorderThickness="0,2,0,0"/>
+            <Border Grid.Row="1" Background="{StaticResource Checks}" CornerRadius="0,0,10,10" RenderOptions.EdgeMode="Aliased"/>
+            <Grid Grid.Row="1" x:Name="Desk" ClipToBounds="True" SizeChanged="DeskResized">
+                <UniformGrid x:Name="Shortcuts" Columns="6" Rows="2" VerticalAlignment="Top" Margin="0,7,0,0">
+                    <Button Style="{StaticResource DesktopIcon}" Content="Управление" Tag="{x:Static local:DesktopIcons.Computer}" CommandParameter="0"/>
+                    <Button Style="{StaticResource DesktopIcon}" Content="Стратегии" Tag="{x:Static local:DesktopIcons.Profiles}" CommandParameter="1"/>
+                    <Button Style="{StaticResource DesktopIcon}" Content="Списки" Tag="{x:Static local:DesktopIcons.Folder}" CommandParameter="2"/>
+                    <Button Style="{StaticResource DesktopIcon}" Content="Обновления" Tag="{x:Static local:DesktopIcons.Disk}" CommandParameter="3"/>
+                    <Button Style="{StaticResource DesktopIcon}" Content="Диагностика" Tag="{x:Static local:DesktopIcons.Loupe}" CommandParameter="4"/>
+                    <Button Style="{StaticResource DesktopIcon}" Content="Настройки" Tag="{x:Static local:DesktopIcons.Mixer}" CommandParameter="5"/>
+                    <Button Style="{StaticResource DesktopIcon}" Content="Журнал" Tag="{x:Static local:DesktopIcons.Journal}" CommandParameter="6"/>
+                    <Button Style="{StaticResource DesktopIcon}" Content="Telegram" Tag="{x:Static local:DesktopIcons.Plane}" CommandParameter="7"/>
+                </UniformGrid>
+                <Button Style="{StaticResource Bare}" HorizontalAlignment="Right" VerticalAlignment="Bottom" Margin="0,0,13,6" Click="NextHint" ToolTip="Следующая подсказка">
+                    <StackPanel>
+                        <Border Background="#FFFCC7" BorderBrush="Black" BorderThickness="2" CornerRadius="5" Padding="12,9" MinWidth="320" MaxWidth="580">
+                            <TextBlock x:Name="HintText" FontSize="18" FontFamily="{StaticResource Pixel}" Text="Привет! Нажми на значок, чтобы открыть окно." TextWrapping="Wrap"/>
                         </Border>
-                        <Button Style="{StaticResource SecondaryButton}" Content="GitHub проекта" Command="{Binding OpenGitHubCommand}" Margin="0,12,0,0" Padding="10,8" FontSize="12" />
+                        <Path HorizontalAlignment="Right" Stroke="Black" StrokeThickness="2" Fill="#FFFCC7" Data="M0,0 L14,14 V0" Margin="0,-3,50,0"/>
+                        <Image x:Name="Buddy" Source="{x:Static local:DesktopIcons.Buddy}" Width="88" Height="88" Margin="0,0,2,0" HorizontalAlignment="Right"/>
                     </StackPanel>
-                </Grid>
-            </Border>
+                </Button>
+                <Grid x:Name="PanelFrame" Margin="14" MaxWidth="970" MaxHeight="740" RenderTransformOrigin=".5,.5">
+                    <Grid.RenderTransform><TranslateTransform x:Name="Position"/></Grid.RenderTransform>
 
-            <Grid Grid.Column="1">
-                <Grid.RowDefinitions><RowDefinition Height="*" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
-                <Grid Grid.Row="0" Margin="30,24,30,20">
-                    <!-- Главная -->
-                    <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=0}">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto">
-                            <StackPanel>
-                                <TextBlock Text="Обход блокировок" FontSize="28" FontWeight="SemiBold" />
-                                <TextBlock Text="YouTube, Discord и Telegram — запуск по одной кнопке или по отдельности" Foreground="{StaticResource MutedBrush}" FontSize="14" Margin="0,6,0,24" TextWrapping="Wrap" />
+                    <Border x:Name="PanelSurface" RenderTransformOrigin=".5,.5" BorderThickness="2" BorderBrush="Black" Background="White" Margin="0,0,4,4">
+                        <Grid>
+                            <Grid.RowDefinitions><RowDefinition Height="32"/><RowDefinition/></Grid.RowDefinitions>
+                            <Border BorderThickness="0,0,0,2" BorderBrush="Black" Background="White">
                                 <Grid>
-                                    <Grid.ColumnDefinitions><ColumnDefinition Width="1.5*" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                    <Border Style="{StaticResource Card}" Margin="0,0,10,0" Padding="26">
-                                        <StackPanel>
-                                            <StackPanel Orientation="Horizontal"><Ellipse Style="{StaticResource StatusDot}" Width="12" Height="12" /><TextBlock Text="{Binding StatusText}" FontSize="21" FontWeight="SemiBold" Margin="10,0,0,0" TextWrapping="Wrap" /></StackPanel>
-                                            <TextBlock Text="{Binding StatusDescription}" Foreground="{StaticResource MutedBrush}" Margin="0,9,0,22" TextWrapping="Wrap" />
-                                            <Border Background="#0D121C" CornerRadius="9" Padding="13" Margin="0,0,0,20">
-                                                <StackPanel Orientation="Horizontal"><TextBlock Text="Стратегия" Foreground="{StaticResource MutedBrush}" /><TextBlock Text="{Binding SelectedStrategy.Name}" FontWeight="SemiBold" Margin="10,0,0,0" TextWrapping="Wrap" /></StackPanel>
-                                            </Border>
-                                            <WrapPanel>
-                                                <Button Content="{Binding StartButtonText}" Command="{Binding StartStopCommand}" Style="{StaticResource SecondaryButton}" MinWidth="150" Margin="0,0,10,10" />
-                                                <Button Content="Перезапустить" Command="{Binding RestartCommand}" Style="{StaticResource SecondaryButton}" Margin="0,0,10,10" />
-                                                <Button Content="Запустить всё" Command="{Binding StartAllCommand}" Style="{StaticResource PrimaryButton}" Margin="0,0,0,10" ToolTip="Запустить выбранную стратегию и Telegram-прокси" />
-                                            </WrapPanel>
-                                        </StackPanel>
+                                    <Border Background="{StaticResource Stripes}" Margin="0,4" IsHitTestVisible="False"/>
+                                    <Border Background="White" HorizontalAlignment="Center" Padding="11,0">
+                                        <TextBlock x:Name="Caption" VerticalAlignment="Center" FontFamily="{StaticResource Pixel}" FontWeight="Bold" FontSize="20" Margin="0,0,0,2"/>
                                     </Border>
-                                    <Border Grid.Column="1" Style="{StaticResource Card}" Margin="10,0,0,0">
-                                        <StackPanel>
-                                            <TextBlock Text="Доступность сервисов" FontSize="17" FontWeight="SemiBold" />
-                                            <TextBlock Text="Проверка по HTTPS" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,4,0,16" />
-                                            <Grid Margin="0,4"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions><TextBlock Text="YouTube" /><TextBlock Grid.Column="1" Text="{Binding YouTubeStatus}" HorizontalAlignment="Right" Foreground="{StaticResource MutedBrush}" /></Grid>
-                                            <Grid Margin="0,15"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions><TextBlock Text="Discord" /><TextBlock Grid.Column="1" Text="{Binding DiscordStatus}" HorizontalAlignment="Right" Foreground="{StaticResource MutedBrush}" /></Grid>
-                                            <Button Content="Проверить сейчас" Command="{Binding CheckConnectionsCommand}" Style="{StaticResource SecondaryButton}" Margin="0,22,0,0" Padding="10,8" />
+                                    <Thumb x:Name="Grip" DragDelta="MovePanel" MouseDoubleClick="CenterPanel" Cursor="SizeAll" ToolTip="Потяните за заголовок. Двойной щелчок вернёт окно в центр.">
+                                        <Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="Transparent"/></ControlTemplate></Thumb.Template>
+                                    </Thumb>
+                                    <Button Style="{StaticResource Bare}" HorizontalAlignment="Left" Background="White" Margin="6,0,0,0" Padding="5,0" Click="ClosePanel" ToolTip="Закрыть окно (Esc)" AutomationProperties.Name="Закрыть окно">
+                                        <Border BorderBrush="Black" BorderThickness="2" Width="20" Height="20">
+                                            <Path Stroke="Black" StrokeThickness="1.5" Data="M1 1L15 15 M1 15L15 1"/>
+                                        </Border>
+                                    </Button>
+                                </Grid>
+                            </Border>
+                            <Grid x:Name="Pages" Grid.Row="1" Margin="20,16,20,18">
+                                <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=0}">
+                                    <Grid.RowDefinitions>
+                                        <RowDefinition/><RowDefinition/><RowDefinition Height="58"/>
+                                    </Grid.RowDefinitions>
+                                    <Grid>
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <Image Source="{x:Static local:DesktopIcons.Computer}" Width="48" Height="48" HorizontalAlignment="Left"/>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="{Binding StatusText}" FontFamily="{StaticResource Pixel}" FontSize="22" FontWeight="Bold"/>
+                                            <Button Command="{Binding OpenStrategiesCommand}" Style="{StaticResource LinkButton}" Padding="0,3" HorizontalAlignment="Left" ToolTip="Сменить стратегию">
+                                                <TextBlock Text="{Binding SelectedStrategy.Name, FallbackValue=Выбрать стратегию}" FontFamily="Consolas" TextTrimming="CharacterEllipsis" TextDecorations="Underline" MaxWidth="235"/>
+                                            </Button>
                                         </StackPanel>
+                                        <Button Grid.Column="2" Content="{Binding StartButtonText}" Command="{Binding StartStopCommand}" Style="{StaticResource SmallButton}" VerticalAlignment="Center" MinWidth="174"/>
+                                    </Grid>
+                                    <Grid Grid.Row="1">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                                        <Image Source="{x:Static local:DesktopIcons.Plane}" Width="48" Height="48" HorizontalAlignment="Left"/>
+                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                            <TextBlock Text="Telegram" FontFamily="{StaticResource Pixel}" FontSize="22" FontWeight="Bold"/>
+                                            <Button Click="Navigate" CommandParameter="7" HorizontalAlignment="Left" Style="{StaticResource LinkButton}" Padding="0,3" ToolTip="Параметры подключения">
+                                                <TextBlock Text="{Binding TelegramProxyShortStatusText}" FontFamily="Consolas" TextDecorations="Underline"/>
+                                            </Button>
+                                        </StackPanel>
+                                        <Button Grid.Column="2" Content="{Binding TelegramProxyStartButtonText}" Command="{Binding TelegramProxyStartStopCommand}" Style="{StaticResource SmallButton}" VerticalAlignment="Center" MinWidth="174"/>
+                                    </Grid>
+                                    <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="Black" Margin="0,6,0,0">
+                                        <DockPanel VerticalAlignment="Bottom">
+                                            <Button DockPanel.Dock="Right" Style="{StaticResource PrimaryButton}" Content="{Binding AllAction}" MinWidth="174" Command="{Binding StartAllCommand}" FontFamily="{StaticResource Pixel}" FontSize="18" Padding="12,5,12,7"/>
+                                            <StackPanel VerticalAlignment="Center">
+                                                <TextBlock FontFamily="Consolas" FontSize="13"><Run Text="Zapret Control "/><Run Text="{Binding AppCurrentVersion,Mode=OneWay}"/><Run Text="   /   Ядро "/><Run Text="{Binding CurrentVersion,Mode=OneWay}"/></TextBlock>
+                                            </StackPanel>
+                                        </DockPanel>
                                     </Border>
                                 </Grid>
-                                <Border Style="{StaticResource Card}" Margin="0,18,0,0">
-                                    <StackPanel>
-                                        <StackPanel Orientation="Horizontal"><Ellipse Style="{StaticResource TelegramStatusDot}" Width="12" Height="12" /><TextBlock Text="{Binding TelegramProxyStatusText}" FontSize="19" FontWeight="SemiBold" Margin="10,0,0,0" TextWrapping="Wrap" /></StackPanel>
-                                        <TextBlock Text="{Binding TelegramProxyStatusDescription}" Foreground="{StaticResource MutedBrush}" Margin="0,9,0,0" TextWrapping="Wrap" />
-                                        <TextBlock Text="После запуска нажмите «Подключить Telegram» и подтвердите прокси в Telegram Desktop." Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,7,0,0" TextWrapping="Wrap" />
-                                        <WrapPanel Margin="0,16,0,0">
-                                            <Button Content="{Binding TelegramProxyStartButtonText}" Command="{Binding TelegramProxyStartStopCommand}" Style="{StaticResource PrimaryButton}" Margin="0,0,10,0" />
-                                            <Button Content="Подключить Telegram" Command="{Binding OpenInTelegramCommand}" Style="{StaticResource SecondaryButton}" />
-                                        </WrapPanel>
-                                        <TextBlock Text="{Binding TelegramProxyCurrentVersion, StringFormat='TG WS Proxy · версия {0} · официальный релиз Flowseal'}" Foreground="{StaticResource MutedBrush}" FontSize="11" Margin="0,14,0,0" TextWrapping="Wrap" />
-                                    </StackPanel>
-                                </Border>
-                                <Border Style="{StaticResource Card}" Margin="0,18,0,0">
-                                    <Grid>
-                                        <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
-                                        <StackPanel Margin="0,0,20,0"><TextBlock Text="Игровой фильтр" FontWeight="SemiBold" /><TextBlock Text="TCP/UDP для игр и приложений" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,4,0,9" /><ComboBox SelectedValue="{Binding Settings.GameFilter}" SelectedValuePath="Tag"><ComboBoxItem Tag="disabled" Content="Выключен" /><ComboBoxItem Tag="all" Content="TCP и UDP" /><ComboBoxItem Tag="tcp" Content="Только TCP" /><ComboBoxItem Tag="udp" Content="Только UDP" /></ComboBox></StackPanel>
-                                        <StackPanel Grid.Column="1" Margin="0,0,20,0"><TextBlock Text="IPSet" FontWeight="SemiBold" /><TextBlock Text="Какие IP попадают под фильтр" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,4,0,9" /><ComboBox SelectedValue="{Binding Settings.IpSetMode}" SelectedValuePath="Tag"><ComboBoxItem Tag="loaded" Content="Из списка" /><ComboBoxItem Tag="none" Content="Никакие" /><ComboBoxItem Tag="any" Content="Любые IP" /></ComboBox></StackPanel>
-                                        <Button Grid.Column="2" Content="Применить" Command="{Binding SaveSettingsCommand}" Style="{StaticResource SecondaryButton}" VerticalAlignment="Bottom" />
+                                <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=1}">
+                                    <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition/></Grid.RowDefinitions>
+                                    <Grid Margin="0,0,0,20">
+                                        <TextBlock Text="Выбор стратегии" Style="{StaticResource Heading}"/>
+                                        <TextBlock Text="{Binding FilteredStrategies.Count, StringFormat='Найдено  {0}'}" Style="{StaticResource Hint}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
                                     </Grid>
-                                </Border>
-                                <Border Style="{StaticResource Card}" Margin="0,18,0,0" Padding="18">
-                                    <StackPanel>
-                                        <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions><TextBlock Text="Журнал" FontWeight="SemiBold" /><Button Grid.Column="1" Content="Очистить" Command="{Binding ClearLogCommand}" Style="{StaticResource SecondaryButton}" Padding="10,4" FontSize="11" /></Grid>
-                                        <ListBox ItemsSource="{Binding Log.Entries}" Height="118" Margin="0,12,0,0" Background="#0D121C" BorderBrush="{StaticResource BorderBrush}" Foreground="{StaticResource MutedBrush}" FontFamily="Consolas" FontSize="11" ScrollViewer.HorizontalScrollBarVisibility="Disabled" />
+                                    <Grid Grid.Row="1" IsEnabled="{Binding IsBusy, Converter={StaticResource NotBusy}}">
+                                        <Grid.ColumnDefinitions><ColumnDefinition Width="0.84*"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                        <Border Style="{StaticResource Card}" Padding="11" Margin="0,0,16,0">
+                                            <Grid>
+                                                <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+                                                <Grid Margin="2,2,2,10">
+                                                    <TextBox Style="{StaticResource Input}" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Padding="38,10,12,10" AutomationProperties.Name="Поиск стратегий"/>
+                                                    <TextBlock Text="&#xE721;" Style="{StaticResource Glyph}" Margin="13,0,0,0" IsHitTestVisible="False" Foreground="Black"/>
+                                                    <TextBlock Text="Найти стратегию" Style="{StaticResource Hint}" Margin="39,0,0,0" VerticalAlignment="Center" IsHitTestVisible="False"
+                                                               Visibility="{Binding SearchText.Length, Converter={StaticResource PageVisibility}, ConverterParameter=0}"/>
+                                                </Grid>
+                                                <ListBox Grid.Row="1" x:Name="StrategyList" ItemsSource="{Binding FilteredStrategies}" SelectedItem="{Binding SelectedStrategy, Mode=TwoWay}" IsSynchronizedWithCurrentItem="False" Foreground="{DynamicResource TextBrush}"
+                                                         ItemContainerStyle="{StaticResource Selectable}" Background="Transparent" BorderThickness="0" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                                    <ListBox.ItemTemplate>
+                                                        <DataTemplate><TextBlock Text="{Binding Name}" FontSize="13" FontWeight="SemiBold" TextWrapping="Wrap" /></DataTemplate>
+                                                    </ListBox.ItemTemplate>
+                                                </ListBox>
+                                                <TextBlock Grid.Row="1" Text="Нет совпадений" Style="{StaticResource Hint}" Margin="14" Visibility="{Binding FilteredStrategies.Count, Converter={StaticResource PageVisibility}, ConverterParameter=0}"/>
+                                            </Grid>
+                                        </Border>
+                                        <Border Grid.Column="1" Style="{StaticResource Card}" VerticalAlignment="Top" Padding="25">
+                                            <StackPanel>
+                                                <TextBlock Text="ВЫБРАННАЯ СТРАТЕГИЯ" Foreground="{DynamicResource AccentBrush}" FontSize="11" FontWeight="Bold"/>
+                                                <TextBlock Text="{Binding SelectedStrategy.Name, FallbackValue=Выберите стратегию}" FontSize="22" FontWeight="SemiBold" Margin="0,10,0,14" TextWrapping="Wrap"/>
+                                                <TextBlock Text="{Binding SelectedStrategy.Description, FallbackValue=Выберите вариант из списка слева.}" Style="{StaticResource Hint}" FontSize="14" LineHeight="22"/>
+                                                <Border Background="{DynamicResource InfoBrush}" Padding="15" Margin="0,25">
+                                                    <TextBlock Text="После запуска проверьте видео на YouTube и голосовую связь в Discord. Если соединение прерывается, попробуйте другой вариант." Foreground="{DynamicResource NavBrush}" FontSize="13" TextWrapping="Wrap" LineHeight="21" />
+                                                </Border>
+                                                <Button Content="Применить и запустить" Command="{Binding ApplyStrategyCommand}" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left"/>
+                                                <TextBlock Text="При смене стратегии обход перезапустится." Margin="0,14,0,0" Style="{StaticResource Hint}"/>
+                                            </StackPanel>
+                                        </Border>
+                                    </Grid>
+                                </Grid>
+                                <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=2}">
+                                    <Grid.RowDefinitions><RowDefinition Height="62"/><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+                                    <Grid Margin="0,0,0,18">
+                                        <TextBlock Text="Мои списки" Style="{StaticResource Heading}"/>
+                                        <Button Content="Открыть папку" Style="{StaticResource SmallButton}" HorizontalAlignment="Right" Command="{Binding OpenListsFolderCommand}"/>
+                                    </Grid>
+                                    <StackPanel Grid.Row="1" Margin="0,0,0,14">
+                                        <ComboBox ItemsSource="{Binding UserLists}" SelectedItem="{Binding SelectedList}" MinWidth="320" HorizontalAlignment="Left" IsEnabled="{Binding IsBusy, Converter={StaticResource NotBusy}}">
+                                            <ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Name}"/></DataTemplate></ComboBox.ItemTemplate>
+                                        </ComboBox>
+                                        <TextBlock Text="{Binding SelectedList.Description}" Style="{StaticResource Hint}" Margin="0,13,0,0"/>
                                     </StackPanel>
-                                </Border>
-                            </StackPanel>
-                        </ScrollViewer>
-                    </Grid>
-
-                    <!-- Стратегии -->
-                    <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=1}">
-                        <StackPanel>
-                            <TextBlock Text="Стратегии обхода" FontSize="28" FontWeight="SemiBold" />
-                            <TextBlock Text="Если одна не работает, попробуйте ALT, FAKE TLS или SIMPLE FAKE" Foreground="{StaticResource MutedBrush}" Margin="0,6,0,20" />
-                            <Grid>
-                                <Grid.ColumnDefinitions><ColumnDefinition Width="340" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                <StackPanel Margin="0,0,18,0">
-                                    <TextBox Style="{StaticResource Input}" Text="{Binding SearchText, UpdateSourceTrigger=PropertyChanged}" Margin="0,0,0,12"><TextBox.ToolTip>Поиск стратегии</TextBox.ToolTip></TextBox>
-                                    <Border Style="{StaticResource Card}" Padding="8">
-                                        <ListBox ItemsSource="{Binding FilteredStrategies}" SelectedItem="{Binding SelectedStrategy}" Background="Transparent" BorderThickness="0" MaxHeight="500" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
-                                            <ListBox.ItemContainerStyle><Style TargetType="ListBoxItem"><Setter Property="HorizontalContentAlignment" Value="Stretch" /><Setter Property="Padding" Value="0" /><Setter Property="Margin" Value="0,2" /></Style></ListBox.ItemContainerStyle>
-                                            <ListBox.ItemTemplate><DataTemplate><Border CornerRadius="8" Padding="12" Background="Transparent"><StackPanel><TextBlock Text="{Binding Name}" FontWeight="SemiBold" /><TextBlock Text="Рекомендуется" Foreground="#A994FF" FontSize="11" Visibility="{Binding IsRecommended, Converter={StaticResource PageVisibility}, ConverterParameter=True}" /></StackPanel></Border></DataTemplate></ListBox.ItemTemplate>
-                                        </ListBox>
+                                    <Border Grid.Row="2" Style="{StaticResource Card}" Padding="14">
+                                        <Grid>
+                                            <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+                                            <TextBlock Text="{Binding SelectedList.FileName}" Margin="5,0,0,12" Style="{StaticResource Hint}" FontFamily="Consolas"/>
+                                            <TextBox Grid.Row="1" Text="{Binding ListContent, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" AcceptsTab="True"
+                                                     Style="{StaticResource Input}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" IsReadOnly="{Binding IsBusy}"
+                                                     Padding="14" FontFamily="Consolas" FontSize="14" VerticalContentAlignment="Top"/>
+                                        </Grid>
                                     </Border>
-                                </StackPanel>
-                                <Border Grid.Column="1" Style="{StaticResource Card}" VerticalAlignment="Top" Padding="28">
-                                    <StackPanel>
-                                        <StackPanel DataContext="{Binding SelectedStrategy}">
-                                            <TextBlock Text="Выбранная стратегия" Foreground="{StaticResource MutedBrush}" />
-                                            <TextBlock Text="{Binding Name}" FontSize="25" FontWeight="SemiBold" Margin="0,8,0,14" TextWrapping="Wrap" />
-                                            <TextBlock Text="{Binding Description}" Foreground="{StaticResource MutedBrush}" FontSize="14" TextWrapping="Wrap" LineHeight="23" />
-                                            <Border Background="#19182B" CornerRadius="9" Padding="14" Margin="0,24,0,0"><TextBlock Text="Выбор стратегии зависит от провайдера. Оценивайте работу YouTube и Discord после каждого запуска." Foreground="#BDB3E8" TextWrapping="Wrap" LineHeight="21" /></Border>
+                                    <DockPanel Grid.Row="3" Margin="0,16,0,0">
+                                        <Button DockPanel.Dock="Right" Content="Сохранить список" Command="{Binding SaveListCommand}" Style="{StaticResource PrimaryButton}" />
+                                        <TextBlock Text="После сохранения перезапустите обход." Style="{StaticResource Hint}" VerticalAlignment="Center"/>
+                                    </DockPanel>
+                                </Grid>
+                                <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=3}">
+                                    <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition/></Grid.RowDefinitions>
+                                    <Grid Margin="0,0,0,20">
+                                        <TextBlock Text="Версии компонентов" Style="{StaticResource Heading}"/>
+                                        <Button Command="{Binding CheckAllUpdatesCommand}" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Right" VerticalAlignment="Center">
+                                            <StackPanel Orientation="Horizontal"><TextBlock Style="{StaticResource Glyph}" Text="&#xE72C;" FontSize="14" Margin="0,0,9,0"/><TextBlock Text="Проверить все"/></StackPanel>
+                                        </Button>
+                                    </Grid>
+                                    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                                        <StackPanel Margin="1,1,3,4">
+                                            <Border Style="{StaticResource Card}" Padding="18,14" Margin="0,0,0,12">
+                                                <StackPanel>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="48"/><ColumnDefinition Width="1.25*"/><ColumnDefinition Width=".94*"/>
+                                                            <ColumnDefinition Width=".85*"/><ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <Image Source="{x:Static local:DesktopIcons.Computer}" Width="36" Height="36" HorizontalAlignment="Left"/>
+                                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                            <TextBlock Text="Zapret Control" Style="{StaticResource SectionTitle}" FontSize="15"/>
+                                                            <Button Command="{Binding OpenAppReleaseCommand}" Style="{StaticResource LinkButton}" Content="Релиз на GitHub  ↗" FontSize="12" HorizontalAlignment="Left" Padding="0,2,0,0"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                                            <TextBlock Text="Установлено" Style="{StaticResource Hint}" FontSize="12"/>
+                                                            <TextBlock Text="{Binding AppCurrentVersion}" Style="{StaticResource Version}"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                                                            <TextBlock Text="На GitHub" Style="{StaticResource Hint}" FontSize="12"/>
+                                                            <TextBlock Text="{Binding AppLatestVersion}" Style="{StaticResource Version}"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <Button Style="{StaticResource SmallButton}" Padding="11,9" Command="{Binding CheckAppUpdatesCommand}" ToolTip="Проверить обновления" AutomationProperties.Name="Проверить Zapret Control">
+                                                                <TextBlock Style="{StaticResource Glyph}" Text="&#xE72C;" FontSize="14"/>
+                                                            </Button>
+                                                            <Button Margin="8,0,0,0" Style="{StaticResource PrimaryButton}" FontSize="13" Padding="13,9"
+                                                                    Command="{Binding InstallAppUpdateCommand}" Content="{Binding AppUpdateButtonText}"
+                                                                    Visibility="{Binding HasAppUpdate, Converter={StaticResource PageVisibility}, ConverterParameter=True}"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                    <ProgressBar Value="{Binding AppUpdateProgress, Mode=OneWay}" Style="{StaticResource UpdateProgress}"/>
+                                                    <TextBlock Text="{Binding AppUpdateStatus}" Style="{StaticResource Hint}" Margin="48,8,0,0"/>
+                                                    <Expander Style="{StaticResource Notes}" Margin="48,4,0,0">
+                                                        <TextBox Text="{Binding AppReleaseNotes, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Background="Transparent" Foreground="{DynamicResource MutedBrush}" BorderThickness="0" Padding="0" MaxHeight="152" FontSize="13" VerticalScrollBarVisibility="Auto" />
+                                                    </Expander>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Style="{StaticResource Card}" Padding="18,14" Margin="0,0,0,12">
+                                                <StackPanel>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="48"/><ColumnDefinition Width="1.25*"/><ColumnDefinition Width=".94*"/>
+                                                            <ColumnDefinition Width=".85*"/><ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <Image Source="{x:Static local:DesktopIcons.Disk}" Width="36" Height="36" HorizontalAlignment="Left"/>
+                                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                            <TextBlock Text="Ядро zapret" Style="{StaticResource SectionTitle}" FontSize="15"/>
+                                                            <Button Command="{Binding OpenReleaseCommand}" Style="{StaticResource LinkButton}" Content="Релиз на GitHub  ↗" FontSize="12" HorizontalAlignment="Left" Padding="0,2,0,0"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                                            <TextBlock Text="Установлено" Style="{StaticResource Hint}" FontSize="12"/>
+                                                            <TextBlock Text="{Binding CurrentVersion}" Style="{StaticResource Version}"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                                                            <TextBlock Text="На GitHub" Style="{StaticResource Hint}" FontSize="12"/>
+                                                            <TextBlock Text="{Binding LatestVersion}" Style="{StaticResource Version}"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <Button Style="{StaticResource SmallButton}" Padding="11,9" Command="{Binding CheckUpdatesCommand}" ToolTip="Проверить обновления" AutomationProperties.Name="Проверить Ядро zapret">
+                                                                <TextBlock Style="{StaticResource Glyph}" Text="&#xE72C;" FontSize="14"/>
+                                                            </Button>
+                                                            <Button Margin="8,0,0,0" Style="{StaticResource PrimaryButton}" FontSize="13" Padding="13,9"
+                                                                    Command="{Binding InstallUpdateCommand}" Content="{Binding UpdateButtonText}"
+                                                                    Visibility="{Binding HasUpdate, Converter={StaticResource PageVisibility}, ConverterParameter=True}"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                    <ProgressBar Value="{Binding UpdateProgress, Mode=OneWay}" Style="{StaticResource UpdateProgress}"/>
+                                                    <TextBlock Text="{Binding UpdateStatus}" Style="{StaticResource Hint}" Margin="48,8,0,0"/>
+                                                    <Expander Style="{StaticResource Notes}" Margin="48,4,0,0">
+                                                        <TextBox Text="{Binding ReleaseNotes, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Background="Transparent" Foreground="{DynamicResource MutedBrush}" BorderThickness="0" Padding="0" MaxHeight="152" FontSize="13" VerticalScrollBarVisibility="Auto" />
+                                                    </Expander>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Style="{StaticResource Card}" Padding="18,14" Margin="0,0,0,12">
+                                                <StackPanel>
+                                                    <Grid>
+                                                        <Grid.ColumnDefinitions>
+                                                            <ColumnDefinition Width="48"/><ColumnDefinition Width="1.25*"/><ColumnDefinition Width=".94*"/>
+                                                            <ColumnDefinition Width=".85*"/><ColumnDefinition Width="Auto"/>
+                                                        </Grid.ColumnDefinitions>
+                                                        <Image Source="{x:Static local:DesktopIcons.Plane}" Width="36" Height="36" HorizontalAlignment="Left"/>
+                                                        <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                            <TextBlock Text="TG WS Proxy" Style="{StaticResource SectionTitle}" FontSize="15"/>
+                                                            <Button Command="{Binding OpenTelegramProxyReleaseCommand}" Style="{StaticResource LinkButton}" Content="Релиз на GitHub  ↗" FontSize="12" HorizontalAlignment="Left" Padding="0,2,0,0"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="2" VerticalAlignment="Center">
+                                                            <TextBlock Text="Установлено" Style="{StaticResource Hint}" FontSize="12"/>
+                                                            <TextBlock Text="{Binding TelegramProxyCurrentVersion}" Style="{StaticResource Version}"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="3" VerticalAlignment="Center">
+                                                            <TextBlock Text="На GitHub" Style="{StaticResource Hint}" FontSize="12"/>
+                                                            <TextBlock Text="{Binding TelegramProxyLatestVersion}" Style="{StaticResource Version}"/>
+                                                        </StackPanel>
+                                                        <StackPanel Grid.Column="4" Orientation="Horizontal" VerticalAlignment="Center">
+                                                            <Button Style="{StaticResource SmallButton}" Padding="11,9" Command="{Binding CheckTelegramProxyUpdatesCommand}" ToolTip="Проверить обновления" AutomationProperties.Name="Проверить TG WS Proxy">
+                                                                <TextBlock Style="{StaticResource Glyph}" Text="&#xE72C;" FontSize="14"/>
+                                                            </Button>
+                                                            <Button Margin="8,0,0,0" Style="{StaticResource PrimaryButton}" FontSize="13" Padding="13,9"
+                                                                    Command="{Binding InstallTelegramProxyUpdateCommand}" Content="{Binding TelegramProxyUpdateButtonText}"
+                                                                    Visibility="{Binding HasTelegramProxyUpdate, Converter={StaticResource PageVisibility}, ConverterParameter=True}"/>
+                                                        </StackPanel>
+                                                    </Grid>
+                                                    <ProgressBar Value="{Binding TelegramProxyUpdateProgress, Mode=OneWay}" Style="{StaticResource UpdateProgress}"/>
+                                                    <TextBlock Text="{Binding TelegramProxyUpdateStatus}" Style="{StaticResource Hint}" Margin="48,8,0,0"/>
+                                                    <Expander Style="{StaticResource Notes}" Margin="48,4,0,0">
+                                                        <TextBox Text="{Binding TelegramProxyReleaseNotes, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Background="Transparent" Foreground="{DynamicResource MutedBrush}" BorderThickness="0" Padding="0" MaxHeight="152" FontSize="13" VerticalScrollBarVisibility="Auto" />
+                                                    </Expander>
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Style="{StaticResource Card}" Padding="18,15">
+                                                <StackPanel>
+                                                    <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Settings.CheckForUpdates}" Command="{Binding SaveUpdatePreferencesCommand}" Content="Проверять GitHub каждые 6 часов" />
+                                                    <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Settings.AutoInstallUpdates}" IsEnabled="{Binding Settings.CheckForUpdates}" Command="{Binding SaveUpdatePreferencesCommand}" Content="Устанавливать обновления автоматически" Margin="0,14,0,0" />
+                                                </StackPanel>
+                                            </Border>
+                                            <TextBlock Text="Перед установкой проверяется SHA-256. Списки и настройки сохраняются." Style="{StaticResource Hint}" Margin="6,10,0,0" FontSize="12"/>
                                         </StackPanel>
-                                        <StackPanel Margin="0,28,0,0"><Button Content="Применить и запустить" Command="{Binding ApplyStrategyCommand}" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" /><TextBlock Text="Текущий обход будет остановлен перед запуском новой стратегии." Foreground="{StaticResource MutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,12,0,0" /></StackPanel>
+                                    </ScrollViewer>
+                                </Grid>
+                                <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=4}">
+                                    <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition/><RowDefinition Height="54"/></Grid.RowDefinitions>
+                                    <DockPanel Grid.Row="2" VerticalAlignment="Bottom">
+                                        <Button DockPanel.Dock="Right" Content="Проверить подключение" Command="{Binding CheckConnectionsCommand}" Style="{StaticResource SmallButton}"/>
+                                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                                            <TextBlock Text="YouTube   " FontWeight="Bold"/>
+                                            <TextBlock Text="{Binding YouTubeStatus}" Style="{StaticResource ServiceStatus}"/>
+                                            <TextBlock Text="Discord   " Margin="26,0,0,0" FontWeight="Bold"/>
+                                            <TextBlock Text="{Binding DiscordStatus}" Style="{StaticResource ServiceStatus}"/>
+                                        </StackPanel>
+                                    </DockPanel>
+                                    <Grid Margin="0,0,0,20">
+                                        <TextBlock Text="Проверка системы" Style="{StaticResource Heading}"/>
+                                        <Button Content="Запустить проверку" Command="{Binding RunDiagnosticsCommand}" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    </Grid>
+                                    <Border Style="{StaticResource Card}" Grid.Row="1" Padding="16">
+                                        <Grid>
+                                            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="420" Visibility="{Binding Diagnostics.Count, Converter={StaticResource PageVisibility}, ConverterParameter=0}">
+                                                <Image Source="{x:Static local:DesktopIcons.Loupe}" Width="80" Height="80"/>
+                                                <TextBlock Text="Проверка подключения" Style="{StaticResource Heading}" FontSize="23" HorizontalAlignment="Center" Margin="0,18,0,9"/>
+                                                <TextBlock Text="Проверьте файлы ядра, службы Windows, сетевые параметры и прямое подключение к YouTube и Discord." TextAlignment="Center" Style="{StaticResource Hint}" FontSize="14" LineHeight="22"/>
+                                            </StackPanel>
+                                            <ScrollViewer VerticalScrollBarVisibility="Auto">
+                                                <ItemsControl ItemsSource="{Binding Diagnostics}">
+                                                    <ItemsControl.ItemTemplate><DataTemplate>
+                                                        <Border BorderBrush="{DynamicResource BorderBrush}" BorderThickness="0,0,0,1" Padding="8,15">
+                                                            <Grid>
+                                                                <Grid.ColumnDefinitions><ColumnDefinition Width="24"/><ColumnDefinition Width="214"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                                                                <Ellipse Style="{StaticResource DiagnosticDot}" VerticalAlignment="Top" Margin="0,5,0,0"/>
+                                                                <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold"/>
+                                                                <TextBlock Grid.Column="2" Text="{Binding Details}" Style="{StaticResource Hint}" FontSize="14"/>
+                                                            </Grid>
+                                                        </Border>
+                                                    </DataTemplate></ItemsControl.ItemTemplate>
+                                                </ItemsControl>
+                                            </ScrollViewer>
+                                        </Grid>
+                                    </Border>
+                                </Grid>
+                                    <!-- Настройки -->
+                                    <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=5}">
+                                        <Grid.RowDefinitions><RowDefinition Height="64"/><RowDefinition/></Grid.RowDefinitions>
+                                        <Grid Margin="0,0,0,20">
+                                            <TextBlock Text="Параметры запуска" Style="{StaticResource Heading}"/>
+                                            <Button Content="Сохранить и применить" Command="{Binding SaveSettingsCommand}" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                        </Grid>
+                                        <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" IsEnabled="{Binding IsBusy, Converter={StaticResource NotBusy}}"><StackPanel Margin="1,1,3,4">
+                                            <Border Style="{StaticResource Card}" Margin="0,0,0,14" Padding="18,14">
+                                                <DockPanel>
+                                                    <ComboBox x:Name="AppearancePicker" DockPanel.Dock="Right" Width="240" SelectedValuePath="Tag" SelectedValue="{Binding Settings.Theme}" SelectionChanged="AppearanceChanged">
+                                                        <ComboBoxItem Tag="Light" Content="Классический"/>
+                                                        <ComboBoxItem Tag="Graphite" Content="Графит"/>
+                                                        <ComboBoxItem Tag="Lavender" Content="Лаванда"/>
+                                                    </ComboBox>
+                                                    <StackPanel>
+                                                        <TextBlock Text="Рабочий стол" Style="{StaticResource SectionTitle}"/>
+                                                        <TextBlock Text="Фон меняется сразу" Style="{StaticResource Hint}" Margin="0,3,0,0"/>
+                                                    </StackPanel>
+                                                </DockPanel>
+                                            </Border>
+                                            <Border Style="{StaticResource Card}">
+                                                <StackPanel>
+                                                    <TextBlock Text="Запуск и фильтрация" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,16" />
+                                                    <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Settings.AutoStart}" Content="Запускать обход автоматически при старте Windows" />
+                                                    <TextBlock Text="Используется системная служба zapret. Обход продолжит работать после закрытия интерфейса." Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,8,52,20" TextWrapping="Wrap" />
+                                                    <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+                                                        <StackPanel Margin="0,0,12,0"><TextBlock Text="Игровой фильтр" FontWeight="SemiBold" Margin="0,0,0,7" /><ComboBox SelectedValue="{Binding Settings.GameFilter}" SelectedValuePath="Tag"><ComboBoxItem Tag="disabled" Content="Выключен" /><ComboBoxItem Tag="all" Content="TCP и UDP" /><ComboBoxItem Tag="tcp" Content="Только TCP" /><ComboBoxItem Tag="udp" Content="Только UDP" /></ComboBox></StackPanel>
+                                                        <StackPanel Grid.Column="1" Margin="12,0,0,0"><TextBlock Text="IPSet" FontWeight="SemiBold" Margin="0,0,0,7" /><ComboBox SelectedValue="{Binding Settings.IpSetMode}" SelectedValuePath="Tag"><ComboBoxItem Tag="loaded" Content="Из списка (рекомендуется)" /><ComboBoxItem Tag="none" Content="Никакие IP" /><ComboBoxItem Tag="any" Content="Любые IP (осторожно)" /></ComboBox></StackPanel>
+                                                    </Grid>
+                                                    <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
+                                                        <StackPanel Margin="0,0,12,0"><TextBlock Text="TCP-порты" FontWeight="SemiBold" Margin="0,0,0,7" /><TextBox Style="{StaticResource Input}" Text="{Binding Settings.GameTcpPorts}" /></StackPanel>
+                                                        <StackPanel Grid.Column="1" Margin="12,0,0,0"><TextBlock Text="UDP-порты" FontWeight="SemiBold" Margin="0,0,0,7" /><TextBox Style="{StaticResource Input}" Text="{Binding Settings.GameUdpPorts}" /></StackPanel>
+                                                    </Grid>
+                                                    <TextBlock Text="Укажите порты и диапазоны через запятую, например 1024-65535,80,443." Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,8,0,0" />
+                                                    <StackPanel Margin="0,18,0,0" Visibility="{Binding UsesZapret2, Converter={StaticResource PageVisibility}, ConverterParameter=True}">
+                                                        <TextBlock Text="YouTube WS" FontWeight="SemiBold" Margin="0,0,0,7" />
+                                                        <ComboBox SelectedValue="{Binding Settings.YoutubeWsMode}" SelectedValuePath="Tag">
+                                                            <ComboBoxItem Tag="ws-disorder" Content="ws-disorder (по умолчанию)" />
+                                                            <ComboBoxItem Tag="ws-disorder2" Content="ws-disorder2" />
+                                                            <ComboBoxItem Tag="ws-fake" Content="ws-fake" />
+                                                            <ComboBoxItem Tag="disabled" Content="Выключен" />
+                                                        </ComboBox>
+                                                        <TextBlock Text="Дополнительный профиль загрузки видео. Если скорость снизилась, попробуйте другой режим или отключите его." Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,8,0,0" TextWrapping="Wrap" />
+                                                    </StackPanel>
+                                                    <Button Content="Обновить список IPSet из GitHub" Command="{Binding UpdateIpSetCommand}" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,18,0,0" />
+                                                </StackPanel>
+                                            </Border>
+                                            <Border Style="{StaticResource Card}" Margin="0,18,0,0">
+                                                <StackPanel>
+                                                    <TextBlock Text="Telegram-прокси" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,16" />
+                                                    <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Settings.TelegramProxyAutoStart}" Content="Запускать Telegram-прокси автоматически при входе в Windows" />
+                                                    <TextBlock Text="Zapret Control запустится скрытым в трее и включит прокси без запроса UAC." Foreground="{DynamicResource MutedBrush}" FontSize="12" Margin="0,8,52,16" TextWrapping="Wrap" />
+                                                    <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="220" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
+                                                        <StackPanel><TextBlock Text="Локальный порт" FontWeight="SemiBold" Margin="0,0,0,7" /><TextBox Style="{StaticResource Input}" Text="{Binding Settings.TelegramProxyPort}" /></StackPanel>
+                                                        <TextBlock Grid.Column="1" Text="Прокси работает внутри Zapret Control без отдельного значка в трее. Секрет создаётся один раз и сохраняется при обновлениях." Foreground="{DynamicResource MutedBrush}" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" Margin="24,0,0,0" />
+                                                    </Grid>
+                                                    <TextBlock Text="Если прокси запущен, после сохранения он перезапустится на новом порту. Повторно нажмите «Подключить Telegram», если порт изменился." Foreground="{DynamicResource MutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,12,0,0" />
+                                                </StackPanel>
+                                            </Border>
+                                        </StackPanel></ScrollViewer>
+                                    </Grid>
+                                <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=6}">
+                                    <Grid.RowDefinitions><RowDefinition Height="54"/><RowDefinition/></Grid.RowDefinitions>
+                                    <TextBlock Text="Журнал событий" Style="{StaticResource Heading}"/>
+                                    <Button Content="Очистить" Command="{Binding ClearLogCommand}" Style="{StaticResource SmallButton}" HorizontalAlignment="Right" VerticalAlignment="Center"/>
+                                    <ListBox x:Name="Events" Grid.Row="1" ItemsSource="{Binding Log.Entries}" Margin="0,4,0,0" Background="White" BorderBrush="Black" Padding="10" Foreground="Black"
+                                             FontFamily="Consolas" FontSize="14" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                                        <ListBox.ItemTemplate><DataTemplate><TextBlock FontFamily="Consolas" Text="{Binding}" TextWrapping="Wrap" /></DataTemplate></ListBox.ItemTemplate>
+                                    </ListBox>
+                                    <TextBlock Grid.Row="1" Text="Событий пока нет" Style="{StaticResource Hint}" HorizontalAlignment="Center" VerticalAlignment="Center" Visibility="{Binding Log.Entries.Count, Converter={StaticResource PageVisibility}, ConverterParameter=0}"/>
+                                </Grid>
+                                <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=7}">
+                                    <StackPanel VerticalAlignment="Center">
+                                        <Image Source="{x:Static local:DesktopIcons.Plane}" Width="80" Height="80"/>
+                                        <TextBlock Text="{Binding TelegramProxyStatusText}" HorizontalAlignment="Center" Style="{StaticResource Heading}" Margin="0,10,0,4"/>
+                                        <TextBlock Text="{Binding Settings.TelegramProxyPort, StringFormat='127.0.0.1:{0}'}" HorizontalAlignment="Center" FontFamily="Consolas" FontSize="16"/>
+                                        <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Margin="0,20,0,0">
+                                            <Button Style="{StaticResource SecondaryButton}" Command="{Binding TelegramProxyStartStopCommand}" Content="{Binding TelegramProxyStartButtonText}"/>
+                                            <Button Style="{StaticResource PrimaryButton}" Command="{Binding OpenInTelegramCommand}" Content="Подключить Telegram" Margin="12,0,0,0"/>
+                                        </StackPanel>
+                                        <Button Style="{StaticResource LinkButton}" CommandParameter="5" Content="Настройки порта и автозапуска" Click="Navigate" HorizontalAlignment="Center" Margin="0,8,0,0"/>
                                     </StackPanel>
-                                </Border>
+                                </Grid>
                             </Grid>
-                        </StackPanel>
-                    </Grid>
-
-                    <!-- Списки -->
-                    <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=2}">
-                        <StackPanel>
-                            <TextBlock Text="Мои списки" FontSize="28" FontWeight="SemiBold" />
-                            <TextBlock Text="Эти файлы сохраняются при каждом обновлении ядра" Foreground="{StaticResource MutedBrush}" Margin="0,6,0,20" />
-                            <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions><ComboBox ItemsSource="{Binding UserLists}" SelectedItem="{Binding SelectedList}" MinWidth="320" HorizontalAlignment="Left"><ComboBox.ItemTemplate><DataTemplate><TextBlock Text="{Binding Name}" /></DataTemplate></ComboBox.ItemTemplate></ComboBox><Button Grid.Column="1" Content="Открыть папку" Command="{Binding OpenListsFolderCommand}" Style="{StaticResource SecondaryButton}" Padding="14,7" /></Grid>
-                            <TextBlock Text="{Binding SelectedList.Description}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="0,14,0,12" />
-                            <Border Style="{StaticResource Card}" Padding="0">
-                                <TextBox Text="{Binding ListContent, UpdateSourceTrigger=PropertyChanged}" AcceptsReturn="True" AcceptsTab="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" Background="#0D121C" Foreground="#DCE3EF" BorderThickness="0" Padding="18" FontFamily="Cascadia Mono, Consolas" FontSize="13" Height="365" VerticalContentAlignment="Top" />
-                            </Border>
-                            <StackPanel Orientation="Horizontal" Margin="0,16,0,0"><Button Content="Сохранить список" Command="{Binding SaveListCommand}" Style="{StaticResource PrimaryButton}" /><TextBlock Text="После сохранения перезапустите обход" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="14,0,0,0" /></StackPanel>
-                        </StackPanel>
-                    </Grid>
-
-                    <!-- Обновления -->
-                    <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=3}">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
-                            <TextBlock Text="Обновления" FontSize="28" FontWeight="SemiBold" />
-                            <TextBlock Text="Приложение, zapret и TG WS Proxy · проверка SHA-256 · сохранение настроек" Foreground="{StaticResource MutedBrush}" Margin="0,6,0,22" />
-                            <Border Style="{StaticResource Card}" Margin="0,0,0,22" Padding="18">
-                                <StackPanel>
-                                    <TextBlock Text="Автоматические обновления" FontSize="17" FontWeight="SemiBold" Margin="0,0,0,13" />
-                                    <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Settings.CheckForUpdates}" Command="{Binding SaveUpdatePreferencesCommand}" Content="Проверять новые версии на GitHub каждые 6 часов" />
-                                    <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Settings.AutoInstallUpdates}" Command="{Binding SaveUpdatePreferencesCommand}" Content="Автоматически устанавливать обновления приложения, ядра и Telegram-прокси" Margin="0,16,0,0" />
-                                    <TextBlock Text="Переключатели сохраняются сразу. Если автоустановка выключена, доступные обновления только показываются здесь." Foreground="{StaticResource MutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="52,12,0,0" />
-                                </StackPanel>
-                            </Border>
-                            <TextBlock Text="Приложение Zapret Control" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12" />
-                            <Grid>
-                                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
-                                <Border Style="{StaticResource Card}" Margin="0,0,9,0"><StackPanel><TextBlock Text="Установлено" Foreground="{StaticResource MutedBrush}" /><TextBlock Text="{Binding AppCurrentVersion, StringFormat='v{0}'}" FontSize="30" FontWeight="SemiBold" Margin="0,7,0,0" /></StackPanel></Border>
-                                <Border Grid.Column="1" Style="{StaticResource Card}" Margin="9,0,0,0"><StackPanel><TextBlock Text="Последний релиз" Foreground="{StaticResource MutedBrush}" /><TextBlock Text="{Binding AppLatestVersion, StringFormat='v{0}'}" FontSize="30" FontWeight="SemiBold" Margin="0,7,0,0" /></StackPanel></Border>
-                            </Grid>
-                            <Border Style="{StaticResource Card}" Margin="0,18,0,0">
-                                <StackPanel>
-                                    <StackPanel Orientation="Horizontal"><Button Content="Проверить обновления" Command="{Binding CheckAppUpdatesCommand}" Style="{StaticResource PrimaryButton}" /><Button Content="{Binding AppUpdateButtonText}" Command="{Binding InstallAppUpdateCommand}" Style="{StaticResource SecondaryButton}" Margin="10,0,0,0" /><Button Content="Страница релиза" Command="{Binding OpenAppReleaseCommand}" Style="{StaticResource SecondaryButton}" Margin="10,0,0,0" /></StackPanel>
-                                    <TextBlock Text="{Binding AppUpdateStatus}" Margin="0,18,0,9" TextWrapping="Wrap" />
-                                    <ProgressBar Value="{Binding AppUpdateProgress, Mode=OneWay}" Minimum="0" Maximum="100" Height="7" Foreground="{StaticResource AccentBrush}" Background="#252D3D" />
-                                </StackPanel>
-                            </Border>
-                            <Border Style="{StaticResource Card}" Margin="0,18,0,0">
-                                <StackPanel><TextBlock Text="Что нового в приложении" FontSize="18" FontWeight="SemiBold" /><TextBox Text="{Binding AppReleaseNotes, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Background="Transparent" Foreground="{StaticResource MutedBrush}" BorderThickness="0" Padding="0" Margin="0,12,0,0" MinHeight="90" VerticalScrollBarVisibility="Auto" /></StackPanel>
-                            </Border>
-                            <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Margin="0,26" />
-                            <TextBlock Text="Ядро zapret" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12" />
-                            <Grid>
-                                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
-                                <Border Style="{StaticResource Card}" Margin="0,0,9,0"><StackPanel><TextBlock Text="Установлено" Foreground="{StaticResource MutedBrush}" /><TextBlock Text="{Binding CurrentVersion, StringFormat='v{0}'}" FontSize="30" FontWeight="SemiBold" Margin="0,7,0,0" /></StackPanel></Border>
-                                <Border Grid.Column="1" Style="{StaticResource Card}" Margin="9,0,0,0"><StackPanel><TextBlock Text="Последний релиз" Foreground="{StaticResource MutedBrush}" /><TextBlock Text="{Binding LatestVersion, StringFormat='v{0}'}" FontSize="30" FontWeight="SemiBold" Margin="0,7,0,0" /></StackPanel></Border>
-                            </Grid>
-                            <Border Style="{StaticResource Card}" Margin="0,18,0,0">
-                                <StackPanel>
-                                    <StackPanel Orientation="Horizontal"><Button Content="Проверить обновления" Command="{Binding CheckUpdatesCommand}" Style="{StaticResource PrimaryButton}" /><Button Content="{Binding UpdateButtonText}" Command="{Binding InstallUpdateCommand}" Style="{StaticResource SecondaryButton}" Margin="10,0,0,0" /><Button Content="Страница релиза" Command="{Binding OpenReleaseCommand}" Style="{StaticResource SecondaryButton}" Margin="10,0,0,0" /></StackPanel>
-                                    <TextBlock Text="{Binding UpdateStatus}" Margin="0,18,0,9" TextWrapping="Wrap" />
-                                    <ProgressBar Value="{Binding UpdateProgress, Mode=OneWay}" Minimum="0" Maximum="100" Height="7" Foreground="{StaticResource AccentBrush}" Background="#252D3D" />
-                                </StackPanel>
-                            </Border>
-                            <Border Style="{StaticResource Card}" Margin="0,18,0,0">
-                                <StackPanel><TextBlock Text="Что нового в zapret" FontSize="18" FontWeight="SemiBold" /><TextBox Text="{Binding ReleaseNotes, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Background="Transparent" Foreground="{StaticResource MutedBrush}" BorderThickness="0" Padding="0" Margin="0,12,0,0" MinHeight="100" VerticalScrollBarVisibility="Auto" /></StackPanel>
-                            </Border>
-                            <Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Margin="0,26" />
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,12"><TextBlock Text="Telegram-прокси" FontSize="18" FontWeight="SemiBold" /><Button Content="GitHub" Command="{Binding OpenTelegramProxyGitHubCommand}" Style="{StaticResource SecondaryButton}" Padding="10,4" FontSize="11" Margin="12,0,0,0" /></StackPanel>
-                            <Grid>
-                                <Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
-                                <Border Style="{StaticResource Card}" Margin="0,0,9,0"><StackPanel><TextBlock Text="Установлено" Foreground="{StaticResource MutedBrush}" /><TextBlock Text="{Binding TelegramProxyCurrentVersion}" FontSize="30" FontWeight="SemiBold" Margin="0,7,0,0" /></StackPanel></Border>
-                                <Border Grid.Column="1" Style="{StaticResource Card}" Margin="9,0,0,0"><StackPanel><TextBlock Text="Последний релиз" Foreground="{StaticResource MutedBrush}" /><TextBlock Text="{Binding TelegramProxyLatestVersion, StringFormat='v{0}'}" FontSize="30" FontWeight="SemiBold" Margin="0,7,0,0" /></StackPanel></Border>
-                            </Grid>
-                            <Border Style="{StaticResource Card}" Margin="0,18,0,0">
-                                <StackPanel>
-                                    <StackPanel Orientation="Horizontal"><Button Content="Проверить обновления" Command="{Binding CheckTelegramProxyUpdatesCommand}" Style="{StaticResource PrimaryButton}" /><Button Content="{Binding TelegramProxyUpdateButtonText}" Command="{Binding InstallTelegramProxyUpdateCommand}" Style="{StaticResource SecondaryButton}" Margin="10,0,0,0" /><Button Content="Страница релиза" Command="{Binding OpenTelegramProxyReleaseCommand}" Style="{StaticResource SecondaryButton}" Margin="10,0,0,0" /></StackPanel>
-                                    <TextBlock Text="{Binding TelegramProxyUpdateStatus}" Margin="0,18,0,9" TextWrapping="Wrap" />
-                                    <ProgressBar Value="{Binding TelegramProxyUpdateProgress, Mode=OneWay}" Minimum="0" Maximum="100" Height="7" Foreground="{StaticResource AccentBrush}" Background="#252D3D" />
-                                </StackPanel>
-                            </Border>
-                            <Border Style="{StaticResource Card}" Margin="0,18,0,10">
-                                <StackPanel><TextBlock Text="Что нового в TG WS Proxy" FontSize="18" FontWeight="SemiBold" /><TextBox Text="{Binding TelegramProxyReleaseNotes, Mode=OneWay}" IsReadOnly="True" TextWrapping="Wrap" Background="Transparent" Foreground="{StaticResource MutedBrush}" BorderThickness="0" Padding="0" Margin="0,12,0,0" MinHeight="100" VerticalScrollBarVisibility="Auto" /></StackPanel>
-                            </Border>
-                        </StackPanel></ScrollViewer>
-                    </Grid>
-
-                    <!-- Диагностика -->
-                    <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=4}">
-                        <StackPanel>
-                            <TextBlock Text="Диагностика" FontSize="28" FontWeight="SemiBold" />
-                            <TextBlock Text="Проверка типичных причин, из-за которых обход может не работать" Foreground="{StaticResource MutedBrush}" Margin="0,6,0,18" />
-                            <StackPanel Orientation="Horizontal" Margin="0,0,0,18"><Button Content="Запустить диагностику" Command="{Binding RunDiagnosticsCommand}" Style="{StaticResource PrimaryButton}" /><TextBlock Text="Займёт несколько секунд" Foreground="{StaticResource MutedBrush}" VerticalAlignment="Center" Margin="14,0,0,0" /></StackPanel>
-                            <Border Padding="10">
-                                <Border.Style><Style TargetType="Border" BasedOn="{StaticResource Card}"><Style.Triggers><DataTrigger Binding="{Binding Diagnostics.Count}" Value="0"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers></Style></Border.Style>
-                                <ScrollViewer VerticalScrollBarVisibility="Auto" MaxHeight="500"><ItemsControl ItemsSource="{Binding Diagnostics}">
-                                    <ItemsControl.ItemTemplate><DataTemplate><Border BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,0,0,1" Padding="12,14"><Grid><Grid.ColumnDefinitions><ColumnDefinition Width="24" /><ColumnDefinition Width="220" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions><Ellipse Style="{StaticResource DiagnosticDot}" VerticalAlignment="Top" Margin="0,5,0,0" /><TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold" /><TextBlock Grid.Column="2" Text="{Binding Details}" Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" /></Grid></Border></DataTemplate></ItemsControl.ItemTemplate>
-                                    <ItemsControl.Style><Style TargetType="ItemsControl"><Style.Triggers><DataTrigger Binding="{Binding Diagnostics.Count}" Value="0"><Setter Property="Visibility" Value="Collapsed" /></DataTrigger></Style.Triggers></Style></ItemsControl.Style>
-                                </ItemsControl></ScrollViewer>
-                            </Border>
-                            <TextBlock Text="Для стабильной работы также включите Secure DNS в браузере и выберите провайдера не по умолчанию." Foreground="{StaticResource MutedBrush}" TextWrapping="Wrap" Margin="4,16,4,0" />
-                        </StackPanel>
-                    </Grid>
-
-                    <!-- Настройки -->
-                    <Grid Style="{StaticResource Page}" Visibility="{Binding CurrentPage, Converter={StaticResource PageVisibility}, ConverterParameter=5}">
-                        <ScrollViewer VerticalScrollBarVisibility="Auto"><StackPanel>
-                            <TextBlock Text="Настройки" FontSize="28" FontWeight="SemiBold" />
-                            <TextBlock Text="Фильтры применяются кнопкой «Сохранить и применить». Переключатели обновлений сохраняются сразу." Foreground="{StaticResource MutedBrush}" Margin="0,6,0,20" TextWrapping="Wrap" />
-                            <Border Style="{StaticResource Card}">
-                                <StackPanel>
-                                    <TextBlock Text="Запуск и фильтрация" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,16" />
-                                    <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Settings.AutoStart}" Content="Запускать обход автоматически при старте Windows" />
-                                    <TextBlock Text="Используется системная служба zapret. Обход продолжит работать после закрытия интерфейса." Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="52,8,0,20" TextWrapping="Wrap" />
-                                    <Grid><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
-                                        <StackPanel Margin="0,0,12,0"><TextBlock Text="Игровой фильтр" FontWeight="SemiBold" Margin="0,0,0,7" /><ComboBox SelectedValue="{Binding Settings.GameFilter}" SelectedValuePath="Tag"><ComboBoxItem Tag="disabled" Content="Выключен" /><ComboBoxItem Tag="all" Content="TCP и UDP" /><ComboBoxItem Tag="tcp" Content="Только TCP" /><ComboBoxItem Tag="udp" Content="Только UDP" /></ComboBox></StackPanel>
-                                        <StackPanel Grid.Column="1" Margin="12,0,0,0"><TextBlock Text="IPSet" FontWeight="SemiBold" Margin="0,0,0,7" /><ComboBox SelectedValue="{Binding Settings.IpSetMode}" SelectedValuePath="Tag"><ComboBoxItem Tag="loaded" Content="Из списка (рекомендуется)" /><ComboBoxItem Tag="none" Content="Никакие IP" /><ComboBoxItem Tag="any" Content="Любые IP (осторожно)" /></ComboBox></StackPanel>
-                                    </Grid>
-                                    <Grid Margin="0,18,0,0"><Grid.ColumnDefinitions><ColumnDefinition /><ColumnDefinition /></Grid.ColumnDefinitions>
-                                        <StackPanel Margin="0,0,12,0"><TextBlock Text="TCP-порты" FontWeight="SemiBold" Margin="0,0,0,7" /><TextBox Style="{StaticResource Input}" Text="{Binding Settings.GameTcpPorts}" /></StackPanel>
-                                        <StackPanel Grid.Column="1" Margin="12,0,0,0"><TextBlock Text="UDP-порты" FontWeight="SemiBold" Margin="0,0,0,7" /><TextBox Style="{StaticResource Input}" Text="{Binding Settings.GameUdpPorts}" /></StackPanel>
-                                    </Grid>
-                                    <TextBlock Text="Допустимы порты и диапазоны через запятую: 1024-65535,80,443" Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="0,8,0,0" />
-                                    <Button Content="Обновить список IPSet из GitHub" Command="{Binding UpdateIpSetCommand}" Style="{StaticResource SecondaryButton}" HorizontalAlignment="Left" Margin="0,18,0,0" />
-                                </StackPanel>
-                            </Border>
-                            <Border Style="{StaticResource Card}" Margin="0,18,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="Telegram-прокси" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,16" />
-                                    <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Settings.TelegramProxyAutoStart}" Content="Запускать Telegram-прокси автоматически при входе в Windows" />
-                                    <TextBlock Text="Zapret Control запустится скрытым в трее и включит прокси без запроса UAC." Foreground="{StaticResource MutedBrush}" FontSize="12" Margin="52,8,0,16" TextWrapping="Wrap" />
-                                    <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="220" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions>
-                                        <StackPanel><TextBlock Text="Локальный порт" FontWeight="SemiBold" Margin="0,0,0,7" /><TextBox Style="{StaticResource Input}" Text="{Binding Settings.TelegramProxyPort}" /></StackPanel>
-                                        <TextBlock Grid.Column="1" Text="Прокси работает внутри Zapret Control без отдельного значка в трее. Секрет создаётся один раз и сохраняется при обновлениях." Foreground="{StaticResource MutedBrush}" FontSize="12" TextWrapping="Wrap" VerticalAlignment="Center" Margin="24,0,0,0" />
-                                    </Grid>
-                                    <TextBlock Text="Если прокси запущен, после сохранения он перезапустится на новом порту. Повторно нажмите «Подключить Telegram», если порт изменился." Foreground="{StaticResource MutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,12,0,0" />
-                                </StackPanel>
-                            </Border>
-                            <Border Style="{StaticResource Card}" Margin="0,18,0,0">
-                                <StackPanel>
-                                    <TextBlock Text="Обновления" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,16" />
-                                    <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Settings.CheckForUpdates}" Command="{Binding SaveUpdatePreferencesCommand}" Content="Проверять новые релизы zapret и TG WS Proxy каждые 6 часов" />
-                                    <CheckBox Style="{StaticResource Toggle}" IsChecked="{Binding Settings.AutoInstallUpdates}" Command="{Binding SaveUpdatePreferencesCommand}" Content="Устанавливать обновления приложения, zapret и Telegram-прокси автоматически" Margin="0,18,0,0" />
-                                    <TextBlock Text="Эти два переключателя сохраняются сразу. Используются официальные релизы Flowseal и сборка интегрированного движка Zapret Control; SHA-256 проверяется перед установкой." Foreground="{StaticResource MutedBrush}" FontSize="12" TextWrapping="Wrap" Margin="0,14,0,0" />
-                                </StackPanel>
-                            </Border>
-                            <Button Content="Сохранить и применить" Command="{Binding SaveSettingsCommand}" Style="{StaticResource PrimaryButton}" HorizontalAlignment="Left" Margin="0,20,0,10" />
-                        </StackPanel></ScrollViewer>
-                    </Grid>
+                        </Grid>
+                    </Border>
                 </Grid>
-                <Border Grid.Row="1" Background="#111722" BorderBrush="{StaticResource BorderBrush}" BorderThickness="0,1,0,0" Padding="30,9" Visibility="{Binding IsBusy, Converter={StaticResource PageVisibility}, ConverterParameter=True}">
-                    <Grid><Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition Width="*" /></Grid.ColumnDefinitions><ProgressBar IsIndeterminate="True" Width="90" Height="4" Foreground="{StaticResource AccentBrush}" Background="#30394A" Margin="0,0,14,0" /><TextBlock Grid.Column="1" Text="{Binding BusyText}" Foreground="{StaticResource MutedBrush}" FontSize="12" /></Grid>
-                </Border>
             </Grid>
         </Grid>
-    </Grid>
+    </Border>
 </Window>

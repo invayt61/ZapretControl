@@ -10,41 +10,41 @@ namespace ZapretControl.Services;
 
 public sealed class AppUpdateService
 {
-    private const string ApiUrl = "https://api.github.com/repos/invayt61/ZapretControl/releases/latest";
-    private static readonly HttpClient Client = CreateClient();
+    private const string ApiUrl = "https://api.github.com/repos/invayt61/ZapretControl/releases?per_page=100";
+    private readonly HttpClient _client;
 
-    public sealed record PreparedUpdate(string WorkDirectory, string ExecutablePath);
+    public AppUpdateService(HttpClient? client = null) => _client = client ?? ReleaseClient.Shared;
 
-    private static HttpClient CreateClient()
-    {
-        var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-        client.DefaultRequestHeaders.UserAgent.ParseAdd("ZapretControl/1.0");
-        client.DefaultRequestHeaders.Accept.ParseAdd("application/vnd.github+json");
-        client.DefaultRequestHeaders.CacheControl = new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
-        return client;
-    }
+    public sealed record PreparedUpdate(string WorkDirectory, string ExecutablePath, string ExecutableHash);
 
     public async Task<ReleaseInfo> CheckAsync(CancellationToken cancellationToken = default)
     {
-        using var response = await Client.GetAsync(ApiUrl, cancellationToken);
-        response.EnsureSuccessStatusCode();
-        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-        using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-        var root = document.RootElement;
-        var version = root.GetProperty("tag_name").GetString()?.TrimStart('v') ?? throw new InvalidDataException("GitHub не вернул версию приложения.");
+        using var document = await ReleaseClient.ReadAsync(_client, ApiUrl, cancellationToken);
+        return SelectAppRelease(document.RootElement);
+    }
+
+    public static ReleaseInfo SelectAppRelease(JsonElement releases)
+    {
+        // The repository also publishes the standalone Telegram engine.
+        var root = releases.EnumerateArray()
+            .Where(item => !item.GetProperty("draft").GetBoolean() && !item.GetProperty("prerelease").GetBoolean())
+            .Where(item => Version.TryParse(item.GetProperty("tag_name").GetString()?.TrimStart('v'), out _))
+            .OrderByDescending(item => Version.Parse(item.GetProperty("tag_name").GetString()!.TrimStart('v')))
+            .FirstOrDefault();
+        if (root.ValueKind == JsonValueKind.Undefined)
+            throw new InvalidDataException("На GitHub не найден стабильный релиз Zapret Control.");
+        var version = root.GetProperty("tag_name").GetString()!.TrimStart('v');
         var asset = root.GetProperty("assets").EnumerateArray().FirstOrDefault(x =>
             x.GetProperty("name").GetString()?.Equals("ZapretControl-win-x64.zip", StringComparison.OrdinalIgnoreCase) == true);
         if (asset.ValueKind == JsonValueKind.Undefined) throw new InvalidDataException("В релизе нет ZapretControl-win-x64.zip.");
-        var digest = asset.TryGetProperty("digest", out var digestElement) ? digestElement.GetString() : null;
-        if (string.IsNullOrWhiteSpace(digest) || !digest.StartsWith("sha256:", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("GitHub не предоставил SHA-256 приложения. Обновление отменено.");
+        var digest = ReleaseClient.Digest(asset);
         return new ReleaseInfo
         {
             Version = version,
             Notes = root.TryGetProperty("body", out var body) ? body.GetString() ?? "" : "",
             PageUrl = root.GetProperty("html_url").GetString() ?? "https://github.com/invayt61/ZapretControl/releases/latest",
             DownloadUrl = asset.GetProperty("browser_download_url").GetString() ?? throw new InvalidDataException("Не найдена ссылка на приложение."),
-            Sha256 = digest[7..],
+            Sha256 = digest,
             Size = asset.GetProperty("size").GetInt64(),
             PublishedAt = root.GetProperty("published_at").GetDateTime()
         };
@@ -58,30 +58,7 @@ public sealed class AppUpdateService
         var executablePath = Path.Combine(work, "ZapretControl.exe");
         try
         {
-            progress?.Report(1);
-            using (var response = await Client.GetAsync(release.DownloadUrl, HttpCompletionOption.ResponseHeadersRead, cancellationToken))
-            {
-                response.EnsureSuccessStatusCode();
-                await using var source = await response.Content.ReadAsStreamAsync(cancellationToken);
-                await using var target = File.Create(zipPath);
-                var buffer = new byte[81920];
-                long total = 0;
-                int read;
-                while ((read = await source.ReadAsync(buffer.AsMemory(0, buffer.Length), cancellationToken)) > 0)
-                {
-                    await target.WriteAsync(buffer.AsMemory(0, read), cancellationToken);
-                    total += read;
-                    if (release.Size > 0) progress?.Report(Math.Min(90, total * 90.0 / release.Size));
-                }
-            }
-            string actualHash;
-            using (var sha = SHA256.Create())
-            {
-                await using var hashStream = File.OpenRead(zipPath);
-                actualHash = Convert.ToHexString(await Task.Run(() => sha.ComputeHash(hashStream), cancellationToken));
-            }
-            if (!actualHash.Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("SHA-256 обновления приложения не совпадает. Обновление отменено.");
+            await ReleaseClient.DownloadAsync(_client, release, zipPath, progress, cancellationToken);
             progress?.Report(95);
             using (var archive = ZipFile.OpenRead(zipPath))
             {
@@ -89,12 +66,20 @@ public sealed class AppUpdateService
                     ?? throw new InvalidDataException("В архиве не найден ZapretControl.exe.");
                 entry.ExtractToFile(executablePath, true);
             }
+            var fileVersion = FileVersionInfo.GetVersionInfo(executablePath);
             using (var executable = File.OpenRead(executablePath))
             {
                 if (executable.ReadByte() != 'M' || executable.ReadByte() != 'Z') throw new InvalidDataException("Обновление не содержит исполняемый файл Windows.");
             }
+            if (!Version.TryParse(release.Version, out var expected) ||
+                expected.Major != fileVersion.FileMajorPart || expected.Minor != fileVersion.FileMinorPart ||
+                Math.Max(0, expected.Build) != fileVersion.FileBuildPart || Math.Max(0, expected.Revision) != fileVersion.FilePrivatePart)
+                throw new InvalidDataException("Версия ZapretControl.exe не совпадает с номером релиза.");
+            using var source = File.OpenRead(executablePath);
+            using var sha = SHA256.Create();
+            var hash = Convert.ToHexString(sha.ComputeHash(source));
             progress?.Report(100);
-            return new PreparedUpdate(work, executablePath);
+            return new PreparedUpdate(work, executablePath, hash);
         }
         catch
         {
@@ -109,26 +94,19 @@ public sealed class AppUpdateService
         if (!Path.GetFileName(target).Equals("ZapretControl.exe", StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Обновление доступно только для установленного ZapretControl.exe.");
         var script = Path.Combine(update.WorkDirectory, "install.ps1");
-        File.WriteAllText(script, @"
-            param([int]$ProcessId, [string]$Source, [string]$Target)
-            $ErrorActionPreference = 'Stop'
-            try {
-                while (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue) { Start-Sleep -Milliseconds 300 }
-                Copy-Item -LiteralPath $Source -Destination $Target -Force
-                Start-Process -FilePath $Target -WorkingDirectory (Split-Path -Parent $Target)
-            } finally {
-                Remove-Item -LiteralPath $PSScriptRoot -Recurse -Force -ErrorAction SilentlyContinue
-            }
-        ");
+        using (var resource = typeof(AppUpdateService).Assembly.GetManifestResourceStream("ZapretControl.Services.InstallUpdate.ps1")
+                              ?? throw new InvalidOperationException("Не найден установщик обновлений."))
+        using (var output = new FileStream(script, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            resource.CopyTo(output);
         var startInfo = new ProcessStartInfo
         {
-            FileName = "powershell.exe",
+            FileName = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe"),
             UseShellExecute = false,
             CreateNoWindow = true
         };
         startInfo.ArgumentList.Add("-NoProfile");
         startInfo.ArgumentList.Add("-ExecutionPolicy");
-        startInfo.ArgumentList.Add("Bypass");
+        startInfo.ArgumentList.Add("RemoteSigned");
         startInfo.ArgumentList.Add("-WindowStyle");
         startInfo.ArgumentList.Add("Hidden");
         startInfo.ArgumentList.Add("-File");
@@ -139,6 +117,9 @@ public sealed class AppUpdateService
         startInfo.ArgumentList.Add(update.ExecutablePath);
         startInfo.ArgumentList.Add("-Target");
         startInfo.ArgumentList.Add(target);
-        Process.Start(startInfo);
+        startInfo.ArgumentList.Add("-ExpectedHash");
+        startInfo.ArgumentList.Add(update.ExecutableHash);
+        using var updater = Process.Start(startInfo) ?? throw new InvalidOperationException("Не удалось запустить установщик.");
+        if (updater.WaitForExit(350)) throw new InvalidOperationException("Windows не запустила скрипт установки. Проверьте политику PowerShell.");
     }
 }

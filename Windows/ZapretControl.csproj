@@ -9,12 +9,16 @@
     <AssemblyName>ZapretControl</AssemblyName>
     <RootNamespace>ZapretControl</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-    <Version>1.2.1</Version>
+    <ApplicationIcon>Assets\Desktop.ico</ApplicationIcon>
+    <Version>1.4.0</Version>
     <AssemblyTitle>Zapret Control</AssemblyTitle>
     <Description>Windows-интерфейс для zapret-discord-youtube с интегрированным TG WS Proxy</Description>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="Services\InstallUpdate.ps1"/>
+    <Resource Include="Assets\PixelifySans.ttf" />
+    <Resource Include="Assets\PixelifySans-OFL.txt" />
+    <Content Include="Assets\PixelifySans-OFL.txt" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true"/>
     <Content Include="engine\**\*" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
   </ItemGroup>
 </Project>
