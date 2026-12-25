@@ -79,7 +79,8 @@ internal data class Hello(val end: Int, val hostStart: Int, val host: String, va
                 else intArrayOf(6, hostStart, end)
             Route.MEDIA -> if (mediaCut > hostStart) intArrayOf(hostStart, mediaCut, end)
                 else intArrayOf(hostStart, end)
-            Route.COMPACT -> IntArray((end - 5 + CHUNK - 1) / CHUNK) { minOf(end, 5 + (it + 1) * CHUNK) }
+            Route.COMPACT, Route.COMPACT_SPLIT ->
+                IntArray((end - 5 + CHUNK - 1) / CHUNK) { minOf(end, 5 + (it + 1) * CHUNK) }
             Route.NAME -> intArrayOf(hostStart + host.length / 2, end)
             else -> error("Plain data needs no framing")
         }
@@ -105,10 +106,11 @@ internal fun ByteArray.u16(i: Int) = (byte(i) shl 8) or byte(i + 1)
 
 internal enum class Route(val id: String, val reframe: Boolean = false) {
     RECORDS("records", true), TCP("tcp"), NAME("name", true), PLAIN("plain"),
-    MEDIA("media", true), PACED("paced"), COMPACT("compact", true);
+    MEDIA("media", true), PACED("paced"), COMPACT("compact", true),
+    COMPACT_SPLIT("compact_split", true);
 
     fun firstWrite(hello: Hello) = when (this) {
-        RECORDS, TCP -> 1
+        RECORDS, TCP, COMPACT_SPLIT -> 1
         MEDIA -> hello.hostStart
         PACED -> hello.mediaCut
         NAME -> hello.hostStart + hello.host.length / 2
@@ -116,6 +118,7 @@ internal enum class Route(val id: String, val reframe: Boolean = false) {
     }
 
     fun secondWrite(hello: Hello) = when {
+        this == COMPACT_SPLIT -> 4
         this == TCP -> hello.hostStart + hello.host.length / 2 - 1
         this == MEDIA && hello.mediaCut > hello.hostStart -> hello.mediaCut - hello.hostStart + 5
         else -> 0
@@ -124,6 +127,7 @@ internal enum class Route(val id: String, val reframe: Boolean = false) {
     val spacingMs get() = if (this == MEDIA || this == PACED) 65L else 12L
 
     fun next() = when (this) {
+        COMPACT_SPLIT -> MEDIA
         MEDIA -> COMPACT
         COMPACT -> PACED
         PACED -> RECORDS
@@ -135,8 +139,11 @@ internal enum class Route(val id: String, val reframe: Boolean = false) {
 }
 
 /** Only lives for one physical network. No history, IPs or names on disk. */
-internal class RouteMemory(private val mode: String) {
-    private data class Choice(val route: Route, val expiry: Long)
+internal class RouteMemory(private val mode: String, private val cellular: Boolean = false) {
+    // Short-lived evidence shared only among video hosts on this cellular network.
+    private var compactScore = 0
+    private var compactUntil = Long.MIN_VALUE
+    private data class Choice(val route: Route, val expiry: Long, val confirmed: Boolean)
     private val cache = object : LinkedHashMap<String, Choice>(64, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Choice>?) = size > 256
     }
@@ -154,13 +161,33 @@ internal class RouteMemory(private val mode: String) {
 
     fun observe(host: String, attempted: Route, serverHello: Boolean, now: Long) {
         if (fixed != null || attempted != select(host, now)) return
+        val mobileVideo = cellular && FlowStats.isVideo(host)
+        if (mobileVideo) {
+            if (now >= compactUntil) compactScore = 0
+            if (attempted == Route.COMPACT || attempted == Route.COMPACT_SPLIT) {
+                if (serverHello) {
+                    compactScore = minOf(6, compactScore + 3)
+                    compactUntil = now + 90_000
+                } else compactScore = maxOf(0, compactScore - 1)
+            }
+        }
+        // A cancelled parallel CDN connection shouldn't discard a proven route.
+        // Allow a single retry with it. A second failure resumes normal rotation.
+        val previous = cache[host]
+        if (!serverHello && FlowStats.isVideo(host) && previous?.confirmed == true &&
+            previous.expiry > now) {
+            cache[host] = Choice(attempted, now + 60_000L, false)
+            return
+        }
         val next = when {
             serverHello -> attempted
+            mobileVideo && attempted == Route.COMPACT -> Route.COMPACT_SPLIT
+            mobileVideo && compactScore > 0 -> Route.COMPACT
             attempted == Route.PLAIN -> initial(host)
             attempted == Route.COMPACT && FlowStats.isVideo(host) -> Route.MEDIA
             attempted == Route.MEDIA && FlowStats.isVideo(host) -> Route.PACED
             else -> attempted.next()
         }
-        cache[host] = Choice(next, now + if (serverHello) 30 * 60_000L else 60_000L)
+        cache[host] = Choice(next, now + if (serverHello) 30 * 60_000L else 60_000L, serverHello)
     }
 }

@@ -484,16 +484,44 @@ class CoreTest {
         }
     }
 
-    private fun checkTelegramRetry(usePort: Boolean) {
+    @Test(timeout = 9000) fun directRetryDoesNotReplayOrUseAnUnrelatedDc() =
+        checkTelegramRetry(false, true)
+
+    @Test fun directAlternativesAreBoundedAndIsolated() {
+        fun addr(ip: String, port: Int = 443) = InetSocketAddress(InetAddress.getByName(ip), port)
+        val first = addr("149.154.167.51")
+        val other = addr("149.154.167.91")
+        val web = addr("149.154.167.50", 80)
+        val direct = TelegramTransport.Direct()
+        assertNull(direct.choose(addr("149.154.167.99"), 0))
+        assertNull(direct.choose(addr("149.154.167.51", 5222), 0))
+        assertEquals(web, direct.choose(first, 0))
+        assertEquals(addr("149.154.167.51", 80), direct.choose(first, 1))
+        assertEquals(web, direct.choose(first, 2))
+        assertEquals(addr("95.161.76.100", 80), direct.choose(addr("95.161.76.100"), 3))
+        assertNull(direct.choose(first, 59999))
+        assertEquals(addr("149.154.167.91", 80), direct.choose(other, 4))
+        assertEquals(web, direct.choose(first, 60000))
+        direct.received(first)
+        assertEquals(web, direct.choose(first, 60001))
+    }
+
+    @Test fun networkSettingsDoNotShareQuicKeys() {
+        assertEquals("block_quic", NetworkPlan.quicKey(NetworkPlan.OTHER))
+        assertNotEquals(NetworkPlan.quicKey(NetworkPlan.MOBILE), NetworkPlan.quicKey(NetworkPlan.WIFI))
+    }
+
+    private fun checkTelegramRetry(usePort: Boolean, direct: Boolean = false) {
         val dc = InetAddress.getByName("149.154.167.51")
         val original = InetSocketAddress(dc, 443)
-        val alternate = if (usePort) InetSocketAddress(dc, 5222)
+        val alternate = if (direct) InetSocketAddress(InetAddress.getByName("149.154.167.50"), 80)
+            else if (usePort) InetSocketAddress(dc, 5222)
             else InetSocketAddress(InetAddress.getByName("95.161.76.100"), 443)
         val destinations = java.util.concurrent.LinkedBlockingQueue<InetSocketAddress>()
         ServerSocket(0, 4, local).use { server ->
             server.soTimeout = 4500
             val unused = ServerSocket(0, 1, local).use { it.localPort }
-            val relay = Relay("auto", false, telegramPorts = usePort) { dest ->
+            val relay = Relay("auto", false, telegramPorts = usePort, telegramDirect = direct) { dest ->
                 destinations.offer(dest)
                 InetSocketAddress(local, if (dest == original) unused else server.localPort)
             }
@@ -512,7 +540,8 @@ class CoreTest {
                     assertEquals(listOf(original, alternate), destinations.toList())
                     assertEquals(1L, relay.telegramConnections)
                     assertEquals(if (usePort) 1L else 0L, relay.telegramFallbacks)
-                    assertEquals(if (usePort) 0L else 1L, relay.telegramPeers)
+                    assertEquals(if (usePort || direct) 0L else 1L, relay.telegramPeers)
+                    assertEquals(if (direct) 1L else 0L, relay.dcWeb80.replies)
                     assertEquals(1L, relay.telegramReplies)
                 }
             } finally { relay.close(); pump.join(2000) }
@@ -597,6 +626,92 @@ class CoreTest {
         }
         assertEquals(Route.COMPACT, m.select(host, 50))
         assertEquals(Route.PLAIN, RouteMemory("plain").select(host, 50))
+    }
+
+    @Test fun cellularVideoReusesRecentSuccessButEventuallyFallsBack() {
+        val host = "sample.googlevideo.com"
+        val other = "next.googlevideo.com"
+        val m = RouteMemory("auto", cellular = true)
+        m.observe(host, Route.COMPACT, true, 0)
+        m.observe(other, Route.COMPACT, false, 1)
+        assertEquals(Route.COMPACT_SPLIT, m.select(other, 2))
+        m.observe(other, Route.COMPACT_SPLIT, false, 3)
+        assertEquals(Route.COMPACT, m.select(other, 4))
+        m.observe(other, Route.COMPACT, false, 5)
+        m.observe(other, Route.COMPACT_SPLIT, false, 6)
+        assertEquals(Route.MEDIA, m.select(other, 7))
+        assertEquals(Route.COMPACT, m.select(host, 7))
+        m.observe(host, Route.COMPACT, true, 8)
+        m.observe(other, Route.COMPACT, false, 91_000)
+        m.observe(other, Route.COMPACT_SPLIT, false, 91_001)
+        assertEquals(Route.MEDIA, m.select(other, 91_002))
+        assertEquals(Route.RECORDS, m.select("example.org", 91_003))
+        assertEquals(Route.PLAIN, RouteMemory("plain", true).select(host, 0))
+        val b = hello(host)
+        val h = Hello.parse(b, b.size)!!
+        assertArrayEquals(h.format(b, b.size, Route.COMPACT), h.format(b, b.size, Route.COMPACT_SPLIT))
+        assertEquals(1, Route.COMPACT_SPLIT.firstWrite(h))
+        assertEquals(4, Route.COMPACT_SPLIT.secondWrite(h))
+    }
+
+    @Test fun oneLostConnectionDoesNotDiscardConfirmedVideoRoute() {
+        val m = RouteMemory("auto")
+        val host = "sample.googlevideo.com"
+        m.observe(host, Route.COMPACT, true, 0)
+        m.observe(host, Route.COMPACT, false, 1)
+        assertEquals(Route.COMPACT, m.select(host, 2))
+        m.observe(host, Route.COMPACT, false, 3)
+        assertEquals(Route.MEDIA, m.select(host, 4))
+        m.observe(host, Route.MEDIA, true, 5)
+        m.observe(host, Route.COMPACT, false, 1_900_000)
+        assertEquals(Route.MEDIA, m.select(host, 1_900_001))
+    }
+
+    @Test fun partialRecordsAreDistinguishedFromPausesAndUnknownFormats() {
+        val first = byteArrayOf(22, 3, 3, 0, 1, 2)
+        val data = byteArrayOf(23, 3, 3, 0, 3, 9, 8, 7)
+        val stream = first + data + data
+        for (split in 0..stream.size) {
+            val monitor = VideoRecords()
+            monitor.received(stream, 0, split)
+            assertEquals(split in 11..13 || split in 19..21, monitor.incomplete)
+            monitor.received(stream, split, stream.size)
+            assertFalse(monitor.incomplete)
+        }
+        val malformed = VideoRecords()
+        val broken = first + byteArrayOf(23, 3, 3, 127, 0) + stream
+        malformed.received(broken, 0, broken.size - 1)
+        assertFalse(malformed.incomplete)
+    }
+
+    @Test(timeout = 6000) fun videoTimeoutClosesOnlyTruncatedStreamWithoutReplaying() {
+        ServerSocket(0, 3, local).use { server ->
+            server.soTimeout = 1800
+            val relay = Relay("auto", false, videoIdleMs = 250) { InetSocketAddress(local, server.localPort) }
+            val pump = thread(isDaemon = true) { relay.run() }
+            try {
+                relay.connect(InetSocketAddress(fake, 443)).use { client ->
+                    client.soTimeout = 1800
+                    val b = hello("rr.test.googlevideo.com")
+                    client.getOutputStream().write(b)
+                    server.accept().use { remote ->
+                        remote.soTimeout = 1800
+                        val wire = Hello.parse(b, b.size)!!.format(b, b.size, Route.COMPACT)
+                        assertArrayEquals(wire, remote.receiveBytes(wire.size))
+                        val response = byteArrayOf(22, 3, 3, 0, 1, 2, 23, 3, 3, 0, 2, 9, 8)
+                        remote.getOutputStream().write(response)
+                        assertArrayEquals(response, client.receiveBytes(response.size))
+                        Thread.sleep(400)
+                        val short = byteArrayOf(23, 3, 3, 0, 4, 7)
+                        remote.getOutputStream().write(short)
+                        assertArrayEquals(short, client.receiveBytes(short.size))
+                        assertEquals(-1, client.getInputStream().read())
+                        assertEquals(1L, relay.videoStalls)
+                        assertEquals(0L, relay.retries)
+                    }
+                }
+            } finally { relay.close(); pump.join(1800) }
+        }
     }
 
     @Test fun rotatedVideoEndpointBoundToVerifiedHostIpAndTtl() {

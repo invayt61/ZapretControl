@@ -16,12 +16,15 @@ private fun now() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
 private enum class Step { METHODS, AUTH, REQUEST, WAIT_HELLO, CONNECTING, STREAM, WEB, UDP, REFUSED }
 
 /** One non-blocking pump for all connections. SOCKS is private to the bundled TUN adapter. */
-internal class Relay(mode: String, private val blockQuic: Boolean,
+internal class Relay(mode: String, val blockQuic: Boolean,
                      private val firstResponseMs: Long = 1650,
                      private val dnsServers: Set<InetAddress> = emptySet(),
                      private val adapt: Boolean = true,
                      videoDns: Boolean = false,
                      val telegramPorts: Boolean = false,
+                     val telegramDirect: Boolean = false,
+                     private val videoIdleMs: Long = 12000,
+                     private val cellular: Boolean = false,
                      val telegramWeb: Boolean = false,
                      selectedDns: Boolean = false,
                      private val webFactory: okhttp3.WebSocket.Factory? = null,
@@ -34,11 +37,16 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
     private val webBudget = TelegramTransport.Budget()
     private var activeWeb = 0
     val webMeter = FlowStats.Meter()
+    private val direct = TelegramTransport.Direct()
+    val dcPort80 = FlowStats.Meter()
+    val dcWeb80 = FlowStats.Meter()
+    @Volatile var videoStalls = 0L
+        private set
     val webNetwork = TelegramNetwork(selectedDns)
     private var sequence = 0L
     // Single selector thread. A transfer on one socket must not scan all idle sockets.
     private val timers = java.util.TreeSet(compareBy<Session> { it.scheduled }.thenBy { it.id })
-    @Volatile private var memory = RouteMemory(mode)
+    @Volatile private var memory = RouteMemory(mode, cellular)
     private val addresses = ServiceAddresses()
     val flows = FlowStats()
     val mediaLookup = if (videoDns) VideoDns(addresses, this) else null
@@ -108,7 +116,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
     // Publish a fresh table. Only the selector ever reads or mutates its entries.
     // Established streams stay open and old feedback cannot alter the new choice.
     fun changeMode(mode: String) {
-        memory = RouteMemory(mode)
+        memory = RouteMemory(mode, cellular)
     }
 
     private fun reschedule(session: Session) {
@@ -210,7 +218,9 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
         private var count = 0
         private var deadline = now() + 5000
         private var drainUntil = Long.MAX_VALUE
-        val nextWakeup get() = minOf(deadline, drainUntil)
+        private var records: VideoRecords? = null
+        private var recordUntil = Long.MAX_VALUE
+        val nextWakeup get() = minOf(deadline, drainUntil, recordUntil)
         private lateinit var destination: InetSocketAddress
         private var standaloneHello: ByteArray? = null
         private var secondAttempt = false
@@ -222,6 +232,8 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
         private var retriedConnect = false
         private var telegram = false
         private var alternateTransport = false
+        private var directOrigin: InetSocketAddress? = null
+        private var directMeter: FlowStats.Meter? = null
         private var originName: String? = null
         private var inbound = 0L
         private var clientFinSent = false
@@ -240,6 +252,18 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
         }
 
         fun expire() {
+            if (recordUntil <= now()) {
+                recordUntil = Long.MAX_VALUE
+                // Only a partial incoming application record, with nothing queued
+                // locally. Do not retry, synthesize or replay any part of the stream.
+                if (step == Step.STREAM && !clientEof && !serverEof && adaptive &&
+                    count == prefix.size && prefix.byte(5) == 2 && records?.incomplete == true &&
+                    up.position() == 0 && down.position() == 0) {
+                    videoStalls++
+                    return finish()
+                }
+                if (nextWakeup > now()) return
+            }
             if (step == Step.WEB) {
                 if (now() >= webDeadline) {
                     if (!webReady) webNetwork.failed(java.net.SocketTimeoutException(), null)
@@ -298,7 +322,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                 return true
             }
             if (!telegram || alternateTransport) return false
-            if (telegramWeb && activeWeb < 4) {
+            if (!telegramDirect && telegramWeb && activeWeb < 4) {
                 val dc = TelegramTransport.dc(destination)
                 val useK = dc?.let { webBudget.take(it, now()) }
                 if (dc != null && useK != null) {
@@ -324,13 +348,24 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                     return true
                 }
             }
-            val fallback = if (telegramPorts) InetSocketAddress(destination.address, 5222)
-                else TelegramTransport.peer(destination) ?: return false
+            val fallback = when {
+                telegramDirect -> {
+                    val target = direct.choose(destination, now()) ?: return false
+                    directOrigin = destination
+                    directMeter = if (direct.usesWebAddress(target)) dcWeb80 else dcPort80
+                    directMeter?.start()
+                    target
+                }
+                telegramPorts -> InetSocketAddress(destination.address, 5222)
+                else -> TelegramTransport.peer(destination) ?: return false
+            }
             remoteKey?.cancel()
             remote?.close()
             destination = fallback
             alternateTransport = true
-            if (telegramPorts) telegramFallbacks++ else telegramPeers++
+            if (!telegramDirect) {
+                if (telegramPorts) telegramFallbacks++ else telegramPeers++
+            }
             openRemote()
             interests()
             return true
@@ -391,7 +426,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                 selectedTable = null
             } else {
                 feedback(false)
-                if (table.select(hello.host, now()) == previous) return false
+                if (table.select(hello.host, now()) == previous && meter !== flows.video) return false
             }
             remoteKey?.cancel()
             remote?.close()
@@ -422,7 +457,12 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
 
         private fun sample(start: Int) {
             if (down.position() == start) return
-            if (telegram && inbound == 0L) telegramReplies++
+            records?.received(down.array(), start, down.position())
+            if (telegram && inbound == 0L) {
+                telegramReplies++
+                directOrigin?.let { direct.received(it) }
+            }
+            directMeter?.received(down.position() - start, inbound == 0L)
             if (meter === flows.video && inbound == 0L) flows.videoReply(route)
             meter?.received(down.position() - start, inbound == 0L)
             inbound += down.position() - start
@@ -446,7 +486,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
         }
 
         private fun canTryTelegram(dest: InetSocketAddress): Boolean =
-            if (telegramPorts || telegramWeb) TelegramTransport.matches(dest) else TelegramTransport.peer(dest) != null
+            if (telegramPorts || telegramWeb || telegramDirect) TelegramTransport.matches(dest) else TelegramTransport.peer(dest) != null
 
         // Await a TLS name on known DNS groups, or a binary prefix at exact DC defaults.
         // On a shared CDN, the address alone never authorizes switching to a sibling.
@@ -494,6 +534,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
             if (!diagnostic && adaptive && ServiceAddresses.supported(hello.host)) originName = hello.host
             route = if (diagnostic && table.automatic) Route.RECORDS else table.select(hello.host, now())
             if (meter === flows.video) flows.videoAttempt(route)
+            if (meter === flows.video && adaptive && !diagnostic) records = VideoRecords()
             if (!diagnostic && table.automatic && !secondAttempt && !clientEof && hello.standalone) {
                 standaloneHello = up.array().copyOf(hello.end)
             }
@@ -546,6 +587,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
 
         private fun connected() {
             meter?.ready()
+            directMeter?.ready()
             step = Step.STREAM
             deadline = Long.MAX_VALUE
             if (!replied) { reply(0); replied = true }
@@ -684,6 +726,12 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
 
         private fun interests() {
             val sending = down.position() != 0
+            // Restart the timer only after all queued data reaches the client.
+            if (records != null) {
+                if (sending || up.position() != 0 || step != Step.STREAM || clientEof ||
+                    serverEof || records?.incomplete != true) recordUntil = Long.MAX_VALUE
+                else if (recordUntil == Long.MAX_VALUE) recordUntil = now() + videoIdleMs
+            }
             if (step == Step.REFUSED && !sending) return finish()
             var localOps = if (sending) OP_WRITE else 0
             if (step == Step.STREAM) {

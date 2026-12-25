@@ -39,6 +39,7 @@ internal class FlowStats {
         val label = when (it) {
             Route.MEDIA -> "М"
             Route.COMPACT -> "К"
+            Route.COMPACT_SPLIT -> "КП"
             Route.PACED -> "П"
             Route.PLAIN -> "0"
             Route.TCP -> "Т"

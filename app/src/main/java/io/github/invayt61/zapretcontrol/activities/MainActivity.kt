@@ -477,6 +477,10 @@ class MainActivity : AppCompatActivity() {
             }, top = 6)
             note(help, 0)
         }
+        option("telegram_direct", "Telegram · TCP 80", false, "Эксперимент в авторежиме с выбором адреса. После отказа TCP 443 пробует порт 80 своего центра данных, включая адрес Web K для DC2. Заменяет WSS и 5222. Не включай, если порт фиксирован.")
+        val legacyQuic = pref.getBoolean("block_quic", false)
+        option(NetworkPlan.quicKey(NetworkPlan.MOBILE), "Отключить QUIC на SIM", legacyQuic, "Если видео зависает в мобильной сети, попробуй этот режим. Блокирует UDP 443 для всех приложений через VPN на SIM.")
+        option(NetworkPlan.quicKey(NetworkPlan.WIFI), "Отключить QUIC на Wi-Fi", legacyQuic, "Блокирует UDP 443 через VPN только в Wi-Fi. При смене сети режим меняется автоматически.")
         option("telegram_web", "Telegram через WSS", false, "В авторежиме при отказе прямого TCP пробует защищённый WebSocket того же центра данных Telegram. Эксперимент для стартовых адресов, без внешнего прокси.")
         option("video_dns", "Уточнять DNS видео", false, "В авторежиме при сбое проверяет имя Googlevideo через DNS Cloudflare по HTTPS. До 4 запросов в минуту, до двух TLS-проверок на имя. Только с DNS 1.1.1.1 без фиксированного частного DNS.")
         option("auto_discord", "Автоподбор Discord", false, "При запуске и смене сети в авторежиме проверяет до пяти адресов discord.com. До 320 КиБ данных страниц за один подбор, до двух подборов за 10 минут на тип сети.")
@@ -485,7 +489,6 @@ class MainActivity : AppCompatActivity() {
             option("small_segments", "Короткие сегменты TCP", true, "В авторежиме с выбором адреса запрашивает сегменты до 1200 байт для HTTPS.")
         }
         option("telegram_ports", "Тест порта Telegram", false, "Если порт 443 недоступен, пробует 5222 того же узла вместо смены адреса. Не включай, если клиент требует фиксированный порт.")
-        option("block_quic", "Отключить QUIC", false, "Блокирует UDP на порту 443. По умолчанию приложения могут использовать HTTP/3.")
         option("ipv6_enable", "Поддержка IPv6", false, "Включи для сетей, где доступен IPv6. По умолчанию VPN работает через IPv4.")
         rule()
         put(label("DNS", 18, true), top = 12)
@@ -520,12 +523,17 @@ class MainActivity : AppCompatActivity() {
             note("Попытки / TCP подключён / есть данные · получено")
             note("YouTube · ${relay.flows.youtube.summary()}")
             note("Googlevideo · ${relay.flows.video.summary()}")
+            note("Видео · незавершённых записей с тайм-аутом — ${relay.videoStalls}")
+            note(if (relay.blockQuic) "QUIC · UDP 443 отключён" else "QUIC · UDP 443 разрешён")
             relay.flows.videoMethods().takeIf { it.isNotEmpty() }?.let { note("Видео · $it") }
             relay.mediaLookup?.let {
                 note("Видео DNS · запросов ${it.checks}, ответов ${it.answers}, групп ${it.choices}")
                 note("Видео · смена DNS ${it.stale}, подтверждено TLS ${it.verified}")
             }
-            if (relay.telegramWeb) {
+            if (relay.telegramDirect) {
+                note("Telegram TCP 80 · ${relay.dcPort80.summary()}")
+                note("Telegram Web K 80 · ${relay.dcWeb80.summary()}")
+            } else if (relay.telegramWeb) {
                 note("Telegram WSS · ${relay.webMeter.summary()}")
                 val err = relay.webNetwork.lastError ?: "нет"
                 note("Telegram WSS · DNS HTTPS ${relay.webNetwork.dns.get()}, посл. ошибка — $err")

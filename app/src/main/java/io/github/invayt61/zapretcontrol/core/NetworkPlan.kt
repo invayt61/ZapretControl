@@ -36,5 +36,15 @@ object NetworkPlan {
         else -> "Автоподбор для сайтов"
     }
     fun policyKey(type: String) = "route_v1_$type"
+    fun quicKey(type: String) = when (type) {
+        MOBILE -> "block_quic_mobile"
+        WIFI -> "block_quic_wifi"
+        else -> "block_quic"
+    }
+
+    // Inherit the previous global value until this network is explicitly configured.
+    fun blockQuic(p: SharedPreferences, type: String) =
+        p.getBoolean(quicKey(type), p.getBoolean("block_quic", false))
+
     fun policy(p: SharedPreferences, type: String) = p.getString(policyKey(type), AUTO) ?: AUTO
 }

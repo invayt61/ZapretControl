@@ -12,8 +12,8 @@ android {
         applicationId = "io.github.invayt61.zapretcontrol"
         minSdk = 24
         targetSdk = 34
-        versionCode = 7
-        versionName = "1.1.0-alpha06"
+        versionCode = 8
+        versionName = "1.1.0-alpha07"
 
         ndk {
             abiFilters.add("arm64-v8a")
