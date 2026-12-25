@@ -1,5 +1,10 @@
 # Third-party notices
 
+## Android 1.1.0-alpha08
+
+* The independent Telegram service uses the MTProto transport code from [ihtfw/tg-ws-proxy-android, commit 9603b85](https://github.com/ihtfw/tg-ws-proxy-android/tree/9603b85b3dcc3c6aa91947e12b9764beb7c1219d). Copyright (c) 2026 Vadim, [MIT license](app/src/main/assets/tg-ws-proxy-MIT.txt). The included Kotlin files are Constants, Crypto, MtProto, MsgSplitter and related unit tests. Unused utilities were removed, a size limit was added to the splitter and the original tests were extended. The Android service, connection management and proxy interface are local integrations.
+* The optional cellular relay list is a fixed snapshot from [Flowseal/tg-ws-proxy](https://github.com/Flowseal/tg-ws-proxy/blob/22e3bb111c68856f873bd1514be59afadc07e605/.github/cfproxy-domains.txt), copyright (c) 2026 Flowseal, [MIT license](app/src/main/assets/tg-ws-proxy-upstream-MIT.txt). Both direct and cellular WebSocket transports use OkHttp and Okio, listed below.
+
 ## Android 1.1.0-alpha06
 
 * [OkHttp 4.12.0](https://github.com/square/okhttp/tree/parent-4.12.0) and [Okio 3.6.0](https://github.com/square/okio/tree/3.6.0), Square, Inc., [Apache License 2.0](app/src/main/assets/Apache-2.0.txt). Used by the optional direct Telegram WebSocket transport.

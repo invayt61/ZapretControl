@@ -106,7 +106,8 @@ class MainActivity : AppCompatActivity() {
         root.addView(scroll)
         setContentView(root)
         ContextCompat.registerReceiver(this, events, IntentFilter().apply {
-            listOf(STARTED_BROADCAST, STOPPED_BROADCAST, LocalVpnService.CHANGED).forEach { addAction(it) }
+            listOf(STARTED_BROADCAST, STOPPED_BROADCAST, LocalVpnService.CHANGED,
+                TelegramProxyService.CHANGED).forEach { addAction(it) }
         }, ContextCompat.RECEIVER_NOT_EXPORTED)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -331,8 +332,52 @@ class MainActivity : AppCompatActivity() {
         }, top = 12)
         put(button(if (enabled) "Остановить" else if (waitingForConsent) "Ожидаю разрешения…" else "Включить",
             primary = true) { toggle() }.apply { isEnabled = !waitingForConsent }, top = 16)
+        put(button(if (TelegramProxyService.proxy == null) "Прокси Telegram" else "Прокси Telegram · вкл.",
+            small = true) { proxyDialog() }, top = 10)
         if (enabled) put(button("Открыть YouTube", small = true) { videoDialog() }, top = 10)
         put(label("Локальный VPN  /  без root", 14).apply { gravity = Gravity.CENTER }, top = 8)
+    }
+
+    private fun proxyDialog() {
+        val proxy = TelegramProxyService.proxy
+        val service = Intent(this, TelegramProxyService::class.java)
+        val cf = pref.getBoolean(TelegramProxyService.MOBILE_OPT_IN, false)
+        val cfInfo = if (cf) "Резерв Cloudflare · только SIM" else "Резерв Cloudflare выключен"
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("TG WS Proxy")
+            .setNegativeButton("Закрыть", null)
+        if (proxy == null) {
+            dialog.setMessage(listOfNotNull(TelegramProxyService.error,
+                "Telegram работает отдельно от VPN. Запусти локальный прокси и подключи его в самом Telegram.",
+                "MTProto · 127.0.0.1:${TgWsProxy.PORT}\n$cfInfo").joinToString("\n\n"))
+                .setPositiveButton("Запустить") { _, _ ->
+                    try { ContextCompat.startForegroundService(this, service) }
+                    catch (_: RuntimeException) { toast("Android запретил запуск службы") }
+                }
+        } else {
+            dialog.setMessage("MTProto · 127.0.0.1:${proxy.localPort}\n" +
+                "Принято от клиента — ${proxy.authenticated.get()}\n" +
+                "Подключено WSS — ${proxy.wsReady.get()} · TCP — ${proxy.tcpReady.get()}\n" +
+                "Получено от Telegram — ${proxy.received.get()} Б\n" +
+                "Последняя ошибка WSS — ${proxy.lastError.ifBlank { "нет" }}\n" +
+                "$cfInfo\n" +
+                (if (cf) "CF · ${proxy.cfReady.get()}/${proxy.cfAttempts.get()} · ${proxy.cfReceived.get()} Б\n" +
+                    "Последняя ошибка CF — ${proxy.cfError.ifBlank {
+                        if (proxy.cfAttempts.get() > 0 && proxy.cfReady.get() == 0) "нет ответа" else "нет"
+                    }}\n" else "") + "\n" +
+                "Подтверди подключение в Telegram. Перед остановкой отключи прокси в Telegram.")
+                .setPositiveButton("Подключить") { _, _ ->
+                    val uri = Uri.parse(TgWsProxy.proxyLink(TelegramProxyService.secret(this)))
+                    for (pkg in listOf(TelegramProxyService.CLIENT, "org.telegram.messenger.web")) {
+                        try {
+                            startActivity(Intent(Intent.ACTION_VIEW, uri).setPackage(pkg))
+                            return@setPositiveButton
+                        } catch (_: ActivityNotFoundException) { /* try other official build */ }
+                        catch (_: SecurityException) { /* do not send the link to an arbitrary app */ }
+                    }
+                    toast("Не удалось открыть Telegram")
+                }.setNeutralButton("Остановить") { _, _ -> stopService(service) }
+        }
+        dialog.show()
     }
 
     private fun videoDialog() {
@@ -471,24 +516,24 @@ class MainActivity : AppCompatActivity() {
                 minimumHeight = dp(45)
                 action {
                     pref.edit().putBoolean(key, !value).apply()
-                    restartIfOn()
+                    if (key == TelegramProxyService.MOBILE_OPT_IN) TelegramProxyService.proxy?.resetNetwork()
+                    else restartIfOn()
                     paintPage()
                 }
             }, top = 6)
             note(help, 0)
         }
-        option("telegram_direct", "Telegram · TCP 80", false, "Эксперимент в авторежиме с выбором адреса. После отказа TCP 443 пробует порт 80 своего центра данных, включая адрес Web K для DC2. Заменяет WSS и 5222. Не включай, если порт фиксирован.")
+        option(TelegramProxyService.MOBILE_OPT_IN, "Telegram · резерв на SIM", false,
+            "При сбое прямого соединения использует сторонние узлы Cloudflare из tg-ws-proxy. Узел видит IP и метаданные. На Wi-Fi резерв недоступен.")
         val legacyQuic = pref.getBoolean("block_quic", false)
         option(NetworkPlan.quicKey(NetworkPlan.MOBILE), "Отключить QUIC на SIM", legacyQuic, "Если видео зависает в мобильной сети, попробуй этот режим. Блокирует UDP 443 для всех приложений через VPN на SIM.")
         option(NetworkPlan.quicKey(NetworkPlan.WIFI), "Отключить QUIC на Wi-Fi", legacyQuic, "Блокирует UDP 443 через VPN только в Wi-Fi. При смене сети режим меняется автоматически.")
-        option("telegram_web", "Telegram через WSS", false, "В авторежиме при отказе прямого TCP пробует защищённый WebSocket того же центра данных Telegram. Эксперимент для стартовых адресов, без внешнего прокси.")
         option("video_dns", "Уточнять DNS видео", false, "В авторежиме при сбое проверяет имя Googlevideo через DNS Cloudflare по HTTPS. До 4 запросов в минуту, до двух TLS-проверок на имя. Только с DNS 1.1.1.1 без фиксированного частного DNS.")
         option("auto_discord", "Автоподбор Discord", false, "При запуске и смене сети в авторежиме проверяет до пяти адресов discord.com. До 320 КиБ данных страниц за один подбор, до двух подборов за 10 минут на тип сети.")
-        option("adaptive_address", "Выбор адреса", true, "В авторежиме можно выбрать другой адрес из DNS того же сайта. Для Telegram DC2 возможен переход на второй адрес того же центра данных.")
+        option("adaptive_address", "Выбор адреса", true, "В авторежиме можно выбрать другой адрес из DNS того же сайта.")
         if (Build.VERSION.SDK_INT >= 29) {
             option("small_segments", "Короткие сегменты TCP", true, "В авторежиме с выбором адреса запрашивает сегменты до 1200 байт для HTTPS.")
         }
-        option("telegram_ports", "Тест порта Telegram", false, "Если порт 443 недоступен, пробует 5222 того же узла вместо смены адреса. Не включай, если клиент требует фиксированный порт.")
         option("ipv6_enable", "Поддержка IPv6", false, "Включи для сетей, где доступен IPv6. По умолчанию VPN работает через IPv4.")
         rule()
         put(label("DNS", 18, true), top = 12)
@@ -530,17 +575,7 @@ class MainActivity : AppCompatActivity() {
                 note("Видео DNS · запросов ${it.checks}, ответов ${it.answers}, групп ${it.choices}")
                 note("Видео · смена DNS ${it.stale}, подтверждено TLS ${it.verified}")
             }
-            if (relay.telegramDirect) {
-                note("Telegram TCP 80 · ${relay.dcPort80.summary()}")
-                note("Telegram Web K 80 · ${relay.dcWeb80.summary()}")
-            } else if (relay.telegramWeb) {
-                note("Telegram WSS · ${relay.webMeter.summary()}")
-                val err = relay.webNetwork.lastError ?: "нет"
-                note("Telegram WSS · DNS HTTPS ${relay.webNetwork.dns.get()}, посл. ошибка — $err")
-            }
-            note("Telegram 443 · ${relay.flows.telegram.summary()}")
-            note("Telegram прочие · ${relay.flows.telegramAlt.summary()}")
-            note("Счётчики TCP по имени TLS или сети Telegram. UDP сюда не входит.")
+            note("Счётчики относятся к TCP. Telegram исключён из VPN.")
             put(label("Начало соединений TLS", 17, true), top = 12)
             note("С изменёнными границами записей — " + relay.framed)
             note("Ответов ServerHello — " + relay.answers)
@@ -549,7 +584,6 @@ class MainActivity : AppCompatActivity() {
             if (relay.adaptive) {
                 relay.discordStatus?.let { note("Discord · $it") }
                 note("Ответов DNS — " + relay.dnsAnswers + ", смен адреса — " + relay.switched)
-                if (relay.telegramConnections > 0) note("Telegram · смен адреса — ${relay.telegramPeers}, на 5222 — ${relay.telegramFallbacks}, с ответом — ${relay.telegramReplies}")
                 note("Крупных передач — " + relay.learned + ", ответов UDP/443 — " + relay.udpResponses)
             }
             note("Ответ сервера означает начало обмена. Доступность страницы проверяется отдельно.")
@@ -606,13 +640,11 @@ class MainActivity : AppCompatActivity() {
             val targets = if (pages) listOf(
                 Triple("YouTube","www.youtube.com","/"),
                 Triple("Discord","discord.com","/"),
-                Triple("Telegram","web.telegram.org","/"),
                 Triple("Google","www.google.com","/")
             ) else listOf(
                 Triple("YouTube","www.youtube.com","/generate_204"),
                 Triple("YouTube API","youtubei.googleapis.com","/generate_204"),
                 Triple("Discord API","discord.com","/api/v10/gateway"),
-                Triple("Telegram","telegram.org","/"),
                 Triple("Google","www.google.com","/generate_204")
             )
             results = targets.map { (name, host, path) ->

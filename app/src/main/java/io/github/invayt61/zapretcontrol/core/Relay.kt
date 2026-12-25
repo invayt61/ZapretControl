@@ -21,6 +21,7 @@ internal class Relay(mode: String, val blockQuic: Boolean,
                      private val dnsServers: Set<InetAddress> = emptySet(),
                      private val adapt: Boolean = true,
                      videoDns: Boolean = false,
+                     private val telegramPeerEnabled: Boolean = true,
                      val telegramPorts: Boolean = false,
                      val telegramDirect: Boolean = false,
                      private val videoIdleMs: Long = 12000,
@@ -486,7 +487,8 @@ internal class Relay(mode: String, val blockQuic: Boolean,
         }
 
         private fun canTryTelegram(dest: InetSocketAddress): Boolean =
-            if (telegramPorts || telegramWeb || telegramDirect) TelegramTransport.matches(dest) else TelegramTransport.peer(dest) != null
+            if (telegramPorts || telegramWeb || telegramDirect) TelegramTransport.matches(dest)
+            else telegramPeerEnabled && TelegramTransport.peer(dest) != null
 
         // Await a TLS name on known DNS groups, or a binary prefix at exact DC defaults.
         // On a shared CDN, the address alone never authorizes switching to a sibling.

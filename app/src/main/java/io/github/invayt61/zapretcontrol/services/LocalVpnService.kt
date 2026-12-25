@@ -130,12 +130,10 @@ class LocalVpnService : LifecycleVpnService() {
                     val smallSegments = prefs.getBoolean("small_segments", true)
                     val relay = Relay(mode, NetworkPlan.blockQuic(prefs, type), dnsServers = servers,
                         cellular = type == NetworkPlan.MOBILE,
+                        telegramPeerEnabled = false,
                         adapt = prefs.getBoolean("adaptive_address", true),
                         videoDns = !strict && dns == "1.1.1.1" && prefs.getBoolean("video_dns", false),
                         selectedDns = !strict && dns == "1.1.1.1",
-                        telegramWeb = prefs.getBoolean("telegram_web", false),
-                        telegramDirect = prefs.getBoolean("telegram_direct", false),
-                        telegramPorts = prefs.getBoolean("telegram_ports", false),
                         configureSocket = { socket ->
                             if (smallSegments && Build.VERSION.SDK_INT >= 29) {
                                 // TCP_MAXSEG is Linux UAPI option 2. Android 10+ returns a duplicate fd.
@@ -351,6 +349,11 @@ class LocalVpnService : LifecycleVpnService() {
         }
 
         builder.addDisallowedApplication(applicationContext.packageName)
+        // Telegram owns its proxy settings. Keep its sockets out of the media VPN.
+        for (pkg in listOf(TelegramProxyService.CLIENT, "org.telegram.messenger.web")) {
+            try { builder.addDisallowedApplication(pkg) }
+            catch (_: android.content.pm.PackageManager.NameNotFoundException) { /* not installed */ }
+        }
 
         return builder
     }
