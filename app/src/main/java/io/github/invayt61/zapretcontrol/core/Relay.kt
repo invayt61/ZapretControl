@@ -31,6 +31,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
     private val timers = java.util.TreeSet(compareBy<Session> { it.scheduled }.thenBy { it.id })
     @Volatile private var memory = RouteMemory(mode)
     private val addresses = ServiceAddresses()
+    @Volatile var discordStatus: String? = null
     @Volatile var switched = 0L
         private set
     @Volatile var learned = 0L

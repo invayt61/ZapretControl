@@ -156,4 +156,26 @@ class ServiceAddressesTest {
         assertEquals(30000L, answer.ttlMillis)
         assertNull(wire.observe(server, reply, 0, reply.size, true, 4))
     }
+
+    @Test fun connectionChecksAreRateLimitedByNetworkWithoutTimers() {
+        val budget = CheckBudget()
+        assertTrue(budget.reserve("wifi", 100L))
+        assertTrue(budget.reserve("wifi", 200L))
+        repeat(30) { assertFalse(budget.reserve("wifi", 300L + it)) }
+        assertTrue(budget.reserve("cellular", 301L))
+        assertFalse(budget.reserve("wifi", 600099L))
+        assertTrue(budget.reserve("wifi", 600100L))
+        assertFalse(budget.reserve("wifi", 600101L))
+        assertTrue(budget.reserve("wifi", 600200L))
+    }
+
+    @Test fun profileNeverOverridesStrictDnsOrChoosesPrivateMixedAndExpiredRecords() {
+        assertNull(PageProbe.resolver(true, true))
+        assertNull(PageProbe.resolver(false, false))
+        assertEquals(server, PageProbe.resolver(true, false))
+        assertTrue(PageProbe.candidates(DnsObserver.Answer(entries, 0)).isEmpty())
+        assertTrue(PageProbe.candidates(DnsObserver.Answer(entries + InetAddress.getByName("127.0.0.1"), 10)).isEmpty())
+        assertTrue(PageProbe.candidates(DnsObserver.Answer(listOf(first), 10)).isEmpty())
+        assertEquals(entries, PageProbe.candidates(DnsObserver.Answer(entries, 10)))
+    }
 }

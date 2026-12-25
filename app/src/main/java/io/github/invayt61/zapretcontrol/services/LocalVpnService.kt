@@ -49,6 +49,7 @@ class LocalVpnService : LifecycleVpnService() {
     private var debounce: Job? = null
     private val mutex = Mutex()
     private var proxyJob: Job? = null
+    private var discordJob: Job? = null
     private var scheduled: String? = null
     private var lastNetwork: Network? = null
 
@@ -155,6 +156,19 @@ class LocalVpnService : LifecycleVpnService() {
                     connecting = false
                     Log.i(TAG, "Connected $type mode=$mode")
                     notifyState("Локальный VPN включён", connected = true)
+                    if (relay.adaptive && prefs.getBoolean("auto_discord", false)) {
+                        val strict = Build.VERSION.SDK_INT >= 28 && cm.getLinkProperties(network)?.privateDnsServerName != null
+                        val resolver = PageProbe.resolver(dns == "1.1.1.1", strict)
+                        discordJob = lifecycleScope.launch(Dispatchers.IO) {
+                            try {
+                                DiscordCheck.run(relay, type, resolver)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (_: Exception) {
+                                relay.discordStatus = "проверка недоступна"
+                            }
+                        }
+                    }
                 } catch (cancel: CancellationException) {
                     throw cancel
                 } catch (failure: Exception) {
@@ -172,6 +186,8 @@ class LocalVpnService : LifecycleVpnService() {
     }
 
     private suspend fun closeEngine() = withContext(NonCancellable) {
+        discordJob?.cancel()
+        discordJob = null
         val proxy = engine
         engine = null
         val job = proxyJob

@@ -286,7 +286,7 @@ class MainActivity : AppCompatActivity() {
                 -1 -> "Выбери значок на рабочем столе."
                 1 -> "Настройки Wi-Fi и SIM сохраняются отдельно."
                 2 -> "В фоне нет периодических проверок сайтов."
-                3 -> "Тесты запускаются только по кнопке."
+                3 -> "Результат подбора Discord смотри в «Сеансе»."
                 4 -> "Статистика хранится только до смены сети."
                 else -> "Zapret Control  " + BuildConfig.VERSION_NAME
             }
@@ -402,6 +402,7 @@ class MainActivity : AppCompatActivity() {
             }, top = 6)
             note(help, 0)
         }
+        option("auto_discord", "Автоподбор Discord", false, "При запуске и смене сети в авторежиме проверяет до пяти адресов discord.com. До 320 КиБ данных страниц за один подбор, до двух подборов за 10 минут на тип сети.")
         option("adaptive_address", "Выбор адреса", true, "В авторежиме можно выбрать другой адрес того же сайта из DNS. При смене сети память очищается.")
         if (Build.VERSION.SDK_INT >= 29) {
             option("small_segments", "Короткие сегменты TCP", true, "В авторежиме с выбором адреса запрашивает сегменты до 1200 байт для HTTPS.")
@@ -444,6 +445,7 @@ class MainActivity : AppCompatActivity() {
             note("Нет ответа или ошибка — " + relay.failures)
             note("Резервных попыток — " + relay.retries + ", из них с ответом — " + relay.recovered)
             if (relay.adaptive) {
+                relay.discordStatus?.let { note("Discord · $it") }
                 note("Ответов DNS — " + relay.dnsAnswers + ", смен адреса — " + relay.switched)
                 if (relay.telegramPorts) note("Telegram · попыток — ${relay.telegramConnections}, на 5222 — ${relay.telegramFallbacks}, с ответом — ${relay.telegramReplies}")
                 note("Крупных передач — " + relay.learned + ", ответов UDP/443 — " + relay.udpResponses)
@@ -493,9 +495,7 @@ class MainActivity : AppCompatActivity() {
         val relay = LocalVpnService.engine
         if (LocalVpnService.enabled && relay == null) return
         val strictDns = Build.VERSION.SDK_INT >= 28 && cm.getLinkProperties(cm.activeNetwork)?.privateDnsServerName != null
-        val resolver = if (relay?.adaptive == true && !strictDns && pref.getString("dns_ip", "1.1.1.1") == "1.1.1.1") {
-            java.net.InetSocketAddress(java.net.InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)), 53)
-        } else null
+        val resolver = PageProbe.resolver(relay?.adaptive == true && pref.getString("dns_ip", "1.1.1.1") == "1.1.1.1", strictDns)
         checking = true
         checkingPages = pages
         results = emptyList()
@@ -515,19 +515,16 @@ class MainActivity : AppCompatActivity() {
             )
             results = targets.map { (name, host, path) ->
                 async(Dispatchers.IO) {
-                    val answer = resolver?.let { ProbeDns.query(host, it) }
-                    val records = answer?.records ?: try {
-                        java.net.InetAddress.getAllByName(host).toList().distinct()
-                    } catch (_: java.net.UnknownHostException) { emptyList() }
+                    val answer = PageProbe.resolve(host, resolver)
                     ensureActive()
-                    val candidates = records.filter(ServiceAddresses::publicV4)
+                    val records = answer.records
+                    val candidates = PageProbe.candidates(answer)
                     val compare = pages && relay?.adaptive == true && ServiceAddresses.supported(host) &&
-                        candidates.size > 1 && (answer == null || answer.ttlMillis > 0) &&
-                        records.none { it is java.net.Inet4Address && !ServiceAddresses.publicV4(it) }
+                        candidates.isNotEmpty()
                     val status = when {
                         records.isEmpty() -> "Ошибка DNS"
                         compare && relay != null -> {
-                            relay.resolved(host, candidates, answer?.ttlMillis ?: 90_000L)
+                            relay.resolved(host, candidates, answer.ttlMillis)
                             // Cap concurrent requests, and stop after the first successful batch.
                             var checked = 0
                             var summary = "Нет ответа"
@@ -575,7 +572,7 @@ class MainActivity : AppCompatActivity() {
             socket.use {
                 currentCoroutineContext().ensureActive()
                 phase = "TLS"
-                val result = checkTls(socket, host, path) { phase = "HTTP" }
+                val result = PageProbe.checkTls(socket, host, path) { phase = "HTTP" }
                 val size = if (result.bytes < 1024) "${result.bytes} Б" else "${result.bytes / 1024} КБ"
                 when {
                     result.state == DownloadCheck.State.HTTP_ERROR -> Probe("HTTP ${result.status}")
@@ -598,27 +595,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun checkTls(socket: java.net.Socket, host: String, path: String, connected: () -> Unit): DownloadCheck.Result {
-        val factory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
-        return (factory.createSocket(socket, host, 443, true) as javax.net.ssl.SSLSocket).use { tls ->
-            tls.soTimeout = 7000
-            tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
-            tls.startHandshake()
-            connected()
-            tls.soTimeout = 4500
-            val request = "GET $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n"
-            tls.outputStream.write(request.toByteArray(Charsets.US_ASCII))
-            DownloadCheck(tls.inputStream).read()
-        }
-    }
-
     private fun info(body: LinearLayout) = with(body) {
         put(label("Zapret Control  " + BuildConfig.VERSION_NAME, 18, true))
         note("Включи локальный VPN и подтверди запрос Android. После подключения можно свернуть приложение. Смена Wi-Fi и мобильной сети отслеживается автоматически.")
         note("Приложение не меняет внешний IP. Блокировки по адресу и ограничения на стороне самого сервиса могут сохраняться.")
         rule()
         put(label("Питание", 17, true), top = 12)
-        note("Проверки сайтов выполняются только по кнопке. Нет постоянного опроса сети. Для остановки нажми кнопку на главном экране или в уведомлении.")
+        note("Ручные тесты запускаются по кнопке. В настройках можно включить подбор Discord при подключении. Постоянного опроса сети нет. Для остановки нажми кнопку на главном экране или в уведомлении.")
         rule()
         note("Ядро Zapret Control. Интерфейс VPN основан на Zapret Direct и ByeDPIAndroid. Сетевой адаптер — hev-socks5-tunnel. Код приложения распространяется по GPLv3. Шрифт Pixelify Sans — SIL OFL.")
         put(button("К управлению", true) { open(0) },top = 16)
