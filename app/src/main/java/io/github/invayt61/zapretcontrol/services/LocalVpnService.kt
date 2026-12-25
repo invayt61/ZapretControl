@@ -131,6 +131,8 @@ class LocalVpnService : LifecycleVpnService() {
                     val relay = Relay(mode, prefs.getBoolean("block_quic", false), dnsServers = servers,
                         adapt = prefs.getBoolean("adaptive_address", true),
                         videoDns = !strict && dns == "1.1.1.1" && prefs.getBoolean("video_dns", false),
+                        selectedDns = !strict && dns == "1.1.1.1",
+                        telegramWeb = prefs.getBoolean("telegram_web", false),
                         telegramPorts = prefs.getBoolean("telegram_ports", false),
                         configureSocket = { socket ->
                             if (smallSegments && Build.VERSION.SDK_INT >= 29) {

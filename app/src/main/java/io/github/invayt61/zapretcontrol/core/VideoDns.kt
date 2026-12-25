@@ -1,24 +1,24 @@
 package io.github.invayt61.zapretcontrol.core
 
-import java.io.ByteArrayOutputStream
 import java.net.InetAddress
 import java.net.InetSocketAddress
-import java.net.Proxy
-import java.net.URL
 import java.util.ArrayDeque
 import java.util.concurrent.TimeUnit
-import javax.net.ssl.HttpsURLConnection
 import kotlinx.coroutines.*
 
 /** Only invoked on a failed connection, with Cloudflare already selected as VPN DNS.
  * No periodic jobs, media URLs, request headers from the player or cross-origin routes.
  */
-internal class VideoDns(private val addresses: ServiceAddresses) : java.io.Closeable {
+internal class VideoDns(private val addresses: ServiceAddresses, private val relay: Relay) : java.io.Closeable {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val limit = Budget()
     @Volatile var checks = 0
         private set
     @Volatile var answers = 0
+        private set
+    @Volatile var stale = 0
+        private set
+    @Volatile var verified = 0
         private set
     @Volatile var choices = 0
         private set
@@ -41,52 +41,45 @@ internal class VideoDns(private val addresses: ServiceAddresses) : java.io.Close
         if (!scope.isActive || !ServiceAddresses.publicV4(ip) || !limit.allow(host, now())) return
         checks++
         scope.launch {
-            val answer = try { lookup(host) } catch (e: CancellationException) {
+            val answer = try { SelectedDns.lookup(host) } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) { null } ?: return@launch
             ensureActive()
             synchronized(this@VideoDns) {
                 answers++
                 if (addresses.retryGroup(host, ip, answer, now())) choices++
+                if (ip !in answer.records && answer.records.isNotEmpty()) stale++
+            }
+            if (ip in answer.records || answer.ttlMillis <= 0L || answer.records.size !in 1..16 ||
+                !answer.records.all(ServiceAddresses::publicV4)) return@launch
+            val expires = now() + answer.ttlMillis
+            for (fresh in answer.records.take(2)) {
+                ensureActive()
+                if (now() >= expires || !relay.adaptive) return@launch
+                if (!checkCertificate(host, fresh)) continue
+                ensureActive()
+                val time = now()
+                if (addresses.verifiedRefresh(host, ip, fresh, answer.copy(ttlMillis = expires - time), time)) {
+                    synchronized(this@VideoDns) { verified++ }
+                }
+                break
             }
         }
     }
 
-    private fun lookup(host: String): DnsObserver.Answer? {
-        val query = ProbeDns.question(host) ?: return null
-        val server = InetSocketAddress(InetAddress.getByAddress(byteArrayOf(1,1,1,1)), 53)
-        val parser = DnsObserver(ServiceAddresses())
-        parser.observe(server, query, 0, query.size, false, now())
-        val connection = URL("https://cloudflare-dns.com/dns-query").openConnection(Proxy.NO_PROXY) as HttpsURLConnection
-        try {
-            connection.connectTimeout = 2400
-            connection.readTimeout = 2200
-            connection.instanceFollowRedirects = false
-            connection.useCaches = false
-            connection.requestMethod = "POST"
-            connection.doOutput = true
-            connection.setFixedLengthStreamingMode(query.size)
-            connection.setRequestProperty("Accept", "application/dns-message")
-            connection.setRequestProperty("Content-Type", "application/dns-message")
-            connection.outputStream.use { it.write(query) }
-            if (connection.responseCode != 200 ||
-                !connection.contentType.orEmpty().substringBefore(';').trim().equals("application/dns-message", true)) return null
-            val bytes = ByteArrayOutputStream()
-            connection.inputStream.use { input ->
-                val buffer = ByteArray(1024)
-                while (bytes.size() <= 4096) {
-                    val n = input.read(buffer)
-                    if (n < 0) break
-                    if (n == 0 || bytes.size() + n > 4096) return null
-                    bytes.write(buffer, 0, n)
-                }
+    private fun checkCertificate(host: String, address: InetAddress): Boolean = try {
+        relay.connect(InetSocketAddress(address, 443), true).use { socket ->
+            val factory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+            (factory.createSocket(socket, host, 443, true) as javax.net.ssl.SSLSocket).use { tls ->
+                tls.soTimeout = 2400
+                tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+                tls.startHandshake()
+                true
             }
-            val reply = bytes.toByteArray()
-            return parser.observe(server, reply, 0, reply.size, true, now())
-        } finally {
-            connection.disconnect()
         }
-    }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (_: Exception) { false }
 
     override fun close() { scope.cancel() }
 }

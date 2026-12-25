@@ -6,7 +6,7 @@ import java.net.URI
 internal object YouTubeLink {
     private val id = Regex("[A-Za-z0-9_-]{11}")
     private val web = setOf("youtube.com", "www.youtube.com", "m.youtube.com")
-    const val SAMPLE = "https://m.youtube.com/watch?v=4GnKKR4IqP4"
+    const val SAMPLE = "https://m.youtube.com/watch?v=apNh9EhCZQs"
 
     fun mobile(value: String): String? {
         if (value.length > 2048) return null

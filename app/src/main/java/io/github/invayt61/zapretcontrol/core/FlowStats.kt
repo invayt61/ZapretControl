@@ -38,6 +38,7 @@ internal class FlowStats {
     fun videoMethods() = Route.values().filter { videoAttempts.get(it.ordinal) > 0 }.joinToString(" ") {
         val label = when (it) {
             Route.MEDIA -> "М"
+            Route.COMPACT -> "К"
             Route.PACED -> "П"
             Route.PLAIN -> "0"
             Route.TCP -> "Т"

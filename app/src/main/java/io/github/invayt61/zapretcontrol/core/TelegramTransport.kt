@@ -8,10 +8,35 @@ import java.net.InetSocketAddress
  * https://core.telegram.org/mtproto/transports#tcp
  */
 internal object TelegramTransport {
-    private val dc = setOf("149.154.175.50", "149.154.167.51", "95.161.76.100",
-        "149.154.175.100", "149.154.167.91", "149.154.171.5")
+    enum class Dc(val number: Int, val web: String) {
+        ONE(1, "pluto"), TWO(2, "venus"), THREE(3, "aurora"), FOUR(4, "vesta"), FIVE(5, "flora")
+    }
 
-    fun matches(dest: InetSocketAddress) = dest.port == 443 && dest.address?.hostAddress in dc
+    fun dc(dest: InetSocketAddress): Dc? {
+        if (dest.port != 443) return null
+        return when (dest.address?.hostAddress) {
+            "149.154.175.50" -> Dc.ONE
+            "149.154.167.51", "95.161.76.100" -> Dc.TWO
+            "149.154.175.100" -> Dc.THREE
+            "149.154.167.91" -> Dc.FOUR
+            "149.154.171.5" -> Dc.FIVE
+            else -> null
+        }
+    }
+
+    fun matches(dest: InetSocketAddress) = dc(dest) != null
+
+    /** Two distinct official hosts per DC before a one-minute cooldown. */
+    class Budget {
+        private class Window(val start: Long, var count: Int = 0)
+        private val recent = mutableMapOf<Dc, Window>()
+        fun take(dc: Dc, now: Long): Boolean? {
+            val w = recent[dc]?.takeIf { now - it.start < 60000 } ?: Window(now).also { recent[dc] = it }
+            if (w.count >= 2) return null
+            return w.count++ == 0
+        }
+        fun success(dc: Dc) { recent.remove(dc) }
+    }
 
     // These are the only two IPv4 defaults published together for the same DC (2).
     // No names are resolved here. Never infer a DC from a subnet or a TLS hostname.

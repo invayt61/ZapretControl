@@ -4,6 +4,8 @@ package io.github.invayt61.zapretcontrol.core
 internal data class Hello(val end: Int, val hostStart: Int, val host: String, val standalone: Boolean) {
     companion object {
         const val MAX_RECORD = 16384 + 5
+        const val CHUNK = 128
+        const val EXTRA_HEADERS = (16384 / CHUNK - 1) * 5
 
         // -1 => forward untouched, 0 => incomplete header, positive => required bytes.
         fun expected(bytes: ByteArray, size: Int): Int {
@@ -77,6 +79,7 @@ internal data class Hello(val end: Int, val hostStart: Int, val host: String, va
                 else intArrayOf(6, hostStart, end)
             Route.MEDIA -> if (mediaCut > hostStart) intArrayOf(hostStart, mediaCut, end)
                 else intArrayOf(hostStart, end)
+            Route.COMPACT -> IntArray((end - 5 + CHUNK - 1) / CHUNK) { minOf(end, 5 + (it + 1) * CHUNK) }
             Route.NAME -> intArrayOf(hostStart + host.length / 2, end)
             else -> error("Plain data needs no framing")
         }
@@ -102,14 +105,14 @@ internal fun ByteArray.u16(i: Int) = (byte(i) shl 8) or byte(i + 1)
 
 internal enum class Route(val id: String, val reframe: Boolean = false) {
     RECORDS("records", true), TCP("tcp"), NAME("name", true), PLAIN("plain"),
-    MEDIA("media", true), PACED("paced");
+    MEDIA("media", true), PACED("paced"), COMPACT("compact", true);
 
     fun firstWrite(hello: Hello) = when (this) {
         RECORDS, TCP -> 1
         MEDIA -> hello.hostStart
         PACED -> hello.mediaCut
         NAME -> hello.hostStart + hello.host.length / 2
-        PLAIN -> 0
+        PLAIN, COMPACT -> 0
     }
 
     fun secondWrite(hello: Hello) = when {
@@ -121,7 +124,8 @@ internal enum class Route(val id: String, val reframe: Boolean = false) {
     val spacingMs get() = if (this == MEDIA || this == PACED) 65L else 12L
 
     fun next() = when (this) {
-        MEDIA -> PACED
+        MEDIA -> COMPACT
+        COMPACT -> PACED
         PACED -> RECORDS
         RECORDS -> TCP
         TCP -> NAME
@@ -142,14 +146,19 @@ internal class RouteMemory(private val mode: String) {
     fun select(host: String, now: Long): Route =
         fixed ?: cache[host]?.takeIf { it.expiry > now }?.route ?: initial(host)
 
-    private fun initial(host: String) =
-        if (FlowStats.isVideo(host) || FlowStats.isYouTube(host)) Route.MEDIA else Route.RECORDS
+    private fun initial(host: String) = when {
+        FlowStats.isVideo(host) -> Route.COMPACT
+        FlowStats.isYouTube(host) -> Route.MEDIA
+        else -> Route.RECORDS
+    }
 
     fun observe(host: String, attempted: Route, serverHello: Boolean, now: Long) {
         if (fixed != null || attempted != select(host, now)) return
         val next = when {
             serverHello -> attempted
             attempted == Route.PLAIN -> initial(host)
+            attempted == Route.COMPACT && FlowStats.isVideo(host) -> Route.MEDIA
+            attempted == Route.MEDIA && FlowStats.isVideo(host) -> Route.PACED
             else -> attempted.next()
         }
         cache[host] = Choice(next, now + if (serverHello) 30 * 60_000L else 60_000L)

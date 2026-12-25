@@ -331,7 +331,7 @@ class MainActivity : AppCompatActivity() {
         }, top = 12)
         put(button(if (enabled) "Остановить" else if (waitingForConsent) "Ожидаю разрешения…" else "Включить",
             primary = true) { toggle() }.apply { isEnabled = !waitingForConsent }, top = 16)
-        if (enabled) put(button("YouTube в браузере", small = true) { videoDialog() }, top = 10)
+        if (enabled) put(button("Открыть YouTube", small = true) { videoDialog() }, top = 10)
         put(label("Локальный VPN  /  без root", 14).apply { gravity = Gravity.CENTER }, top = 8)
     }
 
@@ -343,29 +343,47 @@ class MainActivity : AppCompatActivity() {
             isSaveEnabled = false
             filters = arrayOf(android.text.InputFilter.LengthFilter(2048))
         }
+        val browser = CheckBox(this).apply {
+            text = "В браузере вместо приложения"
+            isChecked = false
+        }
         val panel = column().apply {
             setPadding(dp(22), dp(10), dp(22), dp(5))
-            put(label("Вставь ссылку на ролик. В браузер передаётся только его идентификатор.", 15, regular = true))
+            put(label("Вставь ссылку на ролик. По умолчанию откроется приложение YouTube.", 15, regular = true))
             put(link, top = 5)
-            put(label("«Таймер» открывает минутное видео без музыки для проверки воспроизведения.", 14, regular = true), top = 8)
+            put(browser, top = 6)
+            put(label("«Таймер» открывает трёхминутное видео без звука для проверки воспроизведения.", 14, regular = true), top = 8)
         }
         val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
-            .setTitle("YouTube в браузере")
+            .setTitle("Открыть YouTube")
             .setView(panel)
-            .setNeutralButton("Таймер") { _, _ -> showVideo(YouTubeLink.SAMPLE) }
+            .setNeutralButton("Таймер") { _, _ -> showVideo(YouTubeLink.SAMPLE, browser.isChecked) }
             .setNegativeButton("Отмена", null)
             .setPositiveButton("Открыть", null)
             .show()
         dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             val url = YouTubeLink.mobile(link.text.toString())
             if (url == null) link.error = "Нужна ссылка HTTPS на видео YouTube"
-            else { dialog.dismiss(); showVideo(url) }
+            else { dialog.dismiss(); showVideo(url, browser.isChecked) }
         }
     }
 
-    private fun showVideo(url: String) {
+    private fun showVideo(url: String, browser: Boolean) {
         if (!LocalVpnService.enabled || LocalVpnService.engine == null) {
             toast("Дождись подключения VPN")
+            return
+        }
+        if (!browser) {
+            val video = Intent(Intent.ACTION_VIEW, Uri.parse(url).buildUpon().authority("www.youtube.com").build())
+                .setPackage("com.google.android.youtube")
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            try {
+                startActivity(video)
+            } catch (_: ActivityNotFoundException) {
+                toast("YouTube недоступен. Выбери открытие в браузере.")
+            } catch (_: SecurityException) {
+                toast("Android запретил запуск YouTube")
+            }
             return
         }
         // Resolve an ordinary web link without starting it. Pin the real link to a browser
@@ -459,7 +477,8 @@ class MainActivity : AppCompatActivity() {
             }, top = 6)
             note(help, 0)
         }
-        option("video_dns", "Уточнять DNS видео", false, "При сбое Googlevideo в авторежиме проверяет то же имя через DNS Cloudflare по HTTPS. До 4 запросов в минуту. Только при выборе 1.1.1.1 без фиксированного частного DNS.")
+        option("telegram_web", "Telegram через WSS", false, "В авторежиме при отказе прямого TCP пробует защищённый WebSocket того же центра данных Telegram. Эксперимент для стартовых адресов, без внешнего прокси.")
+        option("video_dns", "Уточнять DNS видео", false, "В авторежиме при сбое проверяет имя Googlevideo через DNS Cloudflare по HTTPS. До 4 запросов в минуту, до двух TLS-проверок на имя. Только с DNS 1.1.1.1 без фиксированного частного DNS.")
         option("auto_discord", "Автоподбор Discord", false, "При запуске и смене сети в авторежиме проверяет до пяти адресов discord.com. До 320 КиБ данных страниц за один подбор, до двух подборов за 10 минут на тип сети.")
         option("adaptive_address", "Выбор адреса", true, "В авторежиме можно выбрать другой адрес из DNS того же сайта. Для Telegram DC2 возможен переход на второй адрес того же центра данных.")
         if (Build.VERSION.SDK_INT >= 29) {
@@ -502,7 +521,15 @@ class MainActivity : AppCompatActivity() {
             note("YouTube · ${relay.flows.youtube.summary()}")
             note("Googlevideo · ${relay.flows.video.summary()}")
             relay.flows.videoMethods().takeIf { it.isNotEmpty() }?.let { note("Видео · $it") }
-            relay.mediaLookup?.let { note("Видео DNS · запросов ${it.checks}, ответов ${it.answers}, замен ${it.choices}") }
+            relay.mediaLookup?.let {
+                note("Видео DNS · запросов ${it.checks}, ответов ${it.answers}, групп ${it.choices}")
+                note("Видео · смена DNS ${it.stale}, подтверждено TLS ${it.verified}")
+            }
+            if (relay.telegramWeb) {
+                note("Telegram WSS · ${relay.webMeter.summary()}")
+                val err = relay.webNetwork.lastError ?: "нет"
+                note("Telegram WSS · DNS HTTPS ${relay.webNetwork.dns.get()}, посл. ошибка — $err")
+            }
             note("Telegram 443 · ${relay.flows.telegram.summary()}")
             note("Telegram прочие · ${relay.flows.telegramAlt.summary()}")
             note("Счётчики TCP по имени TLS или сети Telegram. UDP сюда не входит.")

@@ -1,5 +1,9 @@
 # Third-party notices
 
+## Android 1.1.0-alpha06
+
+* [OkHttp 4.12.0](https://github.com/square/okhttp/tree/parent-4.12.0) and [Okio 3.6.0](https://github.com/square/okio/tree/3.6.0), Square, Inc., [Apache License 2.0](app/src/main/assets/Apache-2.0.txt). Used by the optional direct Telegram WebSocket transport.
+
 ## Android 1.1.0-alpha01
 
 * The Android VPN service, quick settings integration and notification utilities were adapted from the local Zapret Direct 1.2.0 tree (revision `2bc8652`), based on ByeDPIAndroid. This application is distributed under [GPLv3](LICENSE).

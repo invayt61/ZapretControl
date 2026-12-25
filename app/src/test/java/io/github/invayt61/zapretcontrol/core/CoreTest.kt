@@ -553,7 +553,7 @@ class CoreTest {
                     client.getOutputStream().write(payload)
                     server.accept().use { out ->
                         out.soTimeout = 1600
-                        val framed = Hello.parse(payload, payload.size)!!.format(payload, payload.size, Route.MEDIA)
+                        val framed = Hello.parse(payload, payload.size)!!.format(payload, payload.size, Route.COMPACT)
                         assertArrayEquals(framed, out.receiveBytes(framed.size))
                         out.getOutputStream().write(answer)
                         assertArrayEquals(answer, client.receiveBytes(answer.size))
@@ -590,12 +590,58 @@ class CoreTest {
     @Test fun mediaFallbackIsBoundToOneHostAndCyclesWithoutAffectingOtherSites() {
         val m = RouteMemory("auto")
         val host = "sample.googlevideo.com"
-        for (route in listOf(Route.MEDIA, Route.PACED, Route.RECORDS, Route.TCP, Route.NAME, Route.PLAIN)) {
+        for (route in listOf(Route.COMPACT, Route.MEDIA, Route.PACED, Route.RECORDS, Route.TCP, Route.NAME, Route.PLAIN)) {
             assertEquals(route, m.select(host, 50))
             m.observe(host, route, false, 50)
             assertEquals(Route.RECORDS, m.select("discord.com", 50))
         }
-        assertEquals(Route.MEDIA, m.select(host, 50))
+        assertEquals(Route.COMPACT, m.select(host, 50))
         assertEquals(Route.PLAIN, RouteMemory("plain").select(host, 50))
+    }
+
+    @Test fun rotatedVideoEndpointBoundToVerifiedHostIpAndTtl() {
+        val old = InetAddress.getByName("11.2.3.4")
+        val fresh = InetAddress.getByName("11.2.3.5")
+        val unrelated = InetAddress.getByName("11.2.3.6")
+        val name = "rr1.test.googlevideo.com"
+        val p = hello(name)
+        val h = Hello.parse(p, p.size)!!
+        val group = DnsObserver.Answer(listOf(fresh), 2000)
+        val book = ServiceAddresses()
+        assertFalse(book.verifiedRefresh(name, old, unrelated, group, 0))
+        assertFalse(book.verifiedRefresh("other.example", old, fresh, group, 0))
+        assertFalse(book.verifiedRefresh(name, fresh, fresh, group, 0))
+        assertFalse(book.verifiedRefresh(name, old, fresh, group.copy(ttlMillis = 0), 0))
+        assertFalse(book.verifiedRefresh(name, old, fresh, group.copy(records = listOf(local, fresh)), 0))
+        assertTrue(book.verifiedRefresh(name, old, fresh, group, 1))
+        assertTrue(book.hasMedia(old, 500))
+        assertEquals(fresh, book.refreshed(h, old, 500))
+        assertNull(book.refreshed(h.copy(standalone = false), old, 500))
+        assertNull(book.refreshed(h.copy(host = "rr2.test.googlevideo.com"), old, 500))
+        assertNull(book.refreshed(h, unrelated, 500))
+        assertNull(book.refreshed(h, old, 2001))
+        book.replace(name, listOf(unrelated), 2100, 1000)
+        assertNull(book.refreshed(h, old, 2200))
+    }
+
+    @Test fun smallRecordsPreserveMaximumHandshakeAndSuffix() {
+        for (size in listOf(128, 129, 256, 1500, 16384)) {
+            val end = 5 + size
+            val h = Hello(end, 61, "example.googlevideo.com", false)
+            val payload = Random(size).nextBytes(end + 9)
+            val framed = h.format(payload, payload.size, Route.COMPACT)
+            assertTrue(framed.size <= payload.size + Hello.EXTRA_HEADERS)
+            var cursor = 0
+            var copied = 0
+            while (copied < size) {
+                val n = framed.u16(cursor + 3)
+                assertTrue(n in 1..128)
+                assertArrayEquals(payload.copyOfRange(5 + copied, 5 + copied + n),
+                    framed.copyOfRange(cursor + 5, cursor + 5 + n))
+                copied += n
+                cursor += 5 + n
+            }
+            assertArrayEquals(payload.copyOfRange(end, payload.size), framed.copyOfRange(cursor, framed.size))
+        }
     }
 }

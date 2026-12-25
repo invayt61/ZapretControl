@@ -9,6 +9,8 @@ internal class ServiceAddresses {
     private class Group(val addresses: List<InetAddress>, val expires: Long) {
         var preferred: InetAddress? = null
         var preferredUntil = 0L
+        var stale: InetAddress? = null
+        var checked: InetAddress? = null
         fun best(now: Long) = preferred?.takeIf { preferredUntil > now }
         val failed = mutableSetOf<InetAddress>()
     }
@@ -88,8 +90,30 @@ internal class ServiceAddresses {
         return true
     }
 
+    /** A player can retain a single old IP after a DNS rotation. The new IP must
+     * have passed a separate authenticated TLS handshake for this exact host. */
+    @Synchronized fun verifiedRefresh(host: String, original: InetAddress, verified: InetAddress,
+                                      answer: DnsObserver.Answer, now: Long): Boolean {
+        if (!FlowStats.isVideo(host) || !publicV4(original) || original in answer.records ||
+            verified !in answer.records || answer.records.size !in 1..16 || answer.ttlMillis <= 0 ||
+            !answer.records.all(::publicV4)) return false
+        if (groups[host]?.let { it.expires > now && it.best(now) != null } == true) return false
+        replace(host, answer.records, now, answer.ttlMillis)
+        val group = groups[host] ?: return false
+        group.stale = original
+        group.checked = verified
+        return true
+    }
+
+    @Synchronized fun refreshed(hello: Hello, original: InetAddress, now: Long): InetAddress? {
+        if (!hello.standalone) return null
+        val group = groups[hello.host] ?: return null
+        if (group.stale != original || group.expires <= now) return null
+        return group.checked?.takeUnless { it in group.failed }
+    }
+
     @Synchronized fun hasMedia(ip: InetAddress, now: Long) =
-        groups.any { (name, group) -> group.expires > now && ip in group.addresses &&
+        groups.any { (name, group) -> group.expires > now && (ip in group.addresses || ip == group.stale) &&
             (FlowStats.isVideo(name) || FlowStats.isYouTube(name)) }
 
     @Synchronized fun hasChoice(ip: InetAddress, now: Long): Boolean =
