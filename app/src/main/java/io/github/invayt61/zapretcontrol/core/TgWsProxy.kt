@@ -53,10 +53,17 @@ internal class TgWsProxy(
     val cfAttempts = AtomicInteger()
     val cfReady = AtomicInteger()
     val cfReceived = AtomicLong()
+    val plainAttempts = AtomicInteger()
+    val plainReady = AtomicInteger()
+    val plainReceived = AtomicLong()
     @Volatile var cfError = ""
         private set
     val tcpReady = AtomicInteger()
     val received = AtomicLong()
+    // Last non-empty inbound transfer in the current network session. No payloads or addresses.
+    data class Reply(val transport: String, val timestamp: Long)
+    @Volatile var lastReply: Reply? = null
+        private set
     val failures = AtomicInteger()
     @Volatile var lastError = ""
         private set
@@ -78,6 +85,7 @@ internal class TgWsProxy(
         http.connectionPool.evictAll()
         lastError = ""
         cfError = ""
+        lastReply = null
     }
 
     override fun close() {
@@ -118,7 +126,8 @@ internal class TgWsProxy(
                 local.soTimeout = 0
                 val pool = mobile()?.takeIf { it.available() }
                 var link: WebSocket? = null
-                var external = false
+                var relay: String? = null
+                var plain = false
                 val triedDirect = pool == null || pool.shouldTryDirect(hs.dc)
                 if (triedDirect) {
                     for (name in names) {
@@ -137,12 +146,16 @@ internal class TgWsProxy(
                             ended.await(4, TimeUnit.SECONDS)
                             return
                         }
+                        plain = pool.usePlainWs(hs.dc, name)
+                        if (!pool.permits(hs.dc, name, plain)) return
                         cfAttempts.incrementAndGet()
-                        link = openWeb(name, hs.dc, pool)
+                        if (plain) plainAttempts.incrementAndGet()
+                        link = openWeb(name, hs.dc, pool, plain)
                         if (link != null) {
-                            if (!pool.available()) return
-                            external = true
+                            if (!pool.permits(hs.dc, name, plain)) return
+                            relay = name
                             cfReady.incrementAndGet()
+                            if (plain) plainReady.incrementAndGet()
                             break
                         }
                         pool.failed(hs.dc, name)
@@ -151,14 +164,16 @@ internal class TgWsProxy(
                 val channel = link
                 if (channel != null) {
                     // No fallback or replay once the initial stream is sent.
-                    if (!external) wsReady.incrementAndGet()
+                    val destination = relay
+                    if (destination == null) wsReady.incrementAndGet()
+                    if (stopped.get()) return
                     if (!channel.send(init.toByteString())) return
                     val splitter = MsgSplitter(MtConst.protoInt(hs.protoTag))
                     val buf = ByteArray(16384)
                     while (!stopped.get()) {
                         val n = input.read(buf)
                         if (n < 0) break
-                        if (external && pool?.available() != true) return
+                        if (destination != null && pool?.permits(hs.dc, destination, plain) != true) return
                         val body = ctx.cltDec.update(buf, 0, n)
                         val chunk = ctx.tgEnc.update(body)
                         for (part in splitter.split(chunk, body)) {
@@ -173,17 +188,29 @@ internal class TgWsProxy(
             }
         }
 
-        private fun deliver(payload: ByteArray) {
+        private fun deliver(payload: ByteArray, transport: String) {
+            if (payload.isEmpty() || stopped.get()) return
             local.getOutputStream().write(ctx.cltEnc.update(ctx.tgDec.update(payload)))
             received.addAndGet(payload.size.toLong())
+            val now = System.currentTimeMillis()
+            val old = lastReply
+            if (!stopped.get() && (old?.transport != transport || old.timestamp / 1000 != now / 1000))
+                lastReply = Reply(transport, now)
         }
 
-        private fun openWeb(host: String, dc: Int, pool: TelegramMobile?): WebSocket? {
+        private fun openWeb(host: String, dc: Int, pool: TelegramMobile?, plain: Boolean = false): WebSocket? {
+            if (plain && pool?.usePlainWs(dc, host) != true) return null
+            val transport = when {
+                plain -> "WS 80"
+                pool != null -> "CF WSS"
+                else -> "WSS"
+            }
+            val scheme = if (plain) "ws" else "wss"
             val latch = CountDownLatch(1)
             val state = AtomicInteger(0) // 0 connecting, 1 open, 2 rejected
-            val request = Request.Builder().url("wss://$host/apiws")
+            val request = Request.Builder().url("$scheme://$host/apiws")
                 .header("Sec-WebSocket-Protocol", "binary")
-                .header("Origin", "https://web.telegram.org").build()
+                .apply { if (pool == null) header("Origin", "https://web.telegram.org") }.build()
             val channel = (pool?.factory ?: wsFactory ?: http).newWebSocket(request, object : WebSocketListener() {
                 private var hasData = false
                 private fun end() {
@@ -192,8 +219,8 @@ internal class TgWsProxy(
                 }
                 override fun onOpen(webSocket: WebSocket, response: Response) {
                     val protocol = response.header("Sec-WebSocket-Protocol")
-                    if (response.code != 101 || (protocol != "binary" && !(pool != null && protocol == null)) ||
-                        (pool != null && !pool.available()) ||
+                    if (response.code != 101 || (protocol != "binary" && !(pool != null && !plain && protocol == null)) ||
+                        (pool != null && !pool.permits(dc, host, plain)) ||
                         stopped.get() || !state.compareAndSet(0, 1)) {
                         webSocket.cancel()
                         end()
@@ -213,12 +240,13 @@ internal class TgWsProxy(
                     end()
                 }
                 override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
-                    if (state.get() != 1 || stopped.get()) return
-                    if (pool != null && !hasData && !pool.available()) { end(); return }
+                    if (state.get() != 1 || stopped.get() || bytes.size == 0) return
+                    if (pool != null && !hasData && !pool.permits(dc, host, plain)) { end(); return }
                     try {
-                        deliver(bytes.toByteArray())
+                        deliver(bytes.toByteArray(), transport)
                         if (pool != null) {
                             if (!hasData) pool.success(dc, host)
+                            if (plain) plainReceived.addAndGet(bytes.size.toLong())
                             cfReceived.addAndGet(bytes.size.toLong())
                         }
                         hasData = true
@@ -254,7 +282,7 @@ internal class TgWsProxy(
                     while (!stopped.get()) {
                         val n = input.read(buf)
                         if (n < 0) return@execute
-                        deliver(buf.copyOf(n))
+                        deliver(buf.copyOf(n), "TCP")
                     }
                 } catch (_: Exception) { /* closed */ } finally { close() }
             }

@@ -342,7 +342,12 @@ class MainActivity : AppCompatActivity() {
         val proxy = TelegramProxyService.proxy
         val service = Intent(this, TelegramProxyService::class.java)
         val cf = pref.getBoolean(TelegramProxyService.MOBILE_OPT_IN, false)
-        val cfInfo = if (cf) "Резерв Cloudflare · только SIM" else "Резерв Cloudflare выключен"
+        val plain = cf && pref.getBoolean(TelegramProxyService.WS_OPT_IN, false)
+        val cfInfo = when {
+            plain -> "Резерв Cloudflare · только SIM · WS без TLS"
+            cf -> "Резерв Cloudflare · только SIM · WSS"
+            else -> "Резерв Cloudflare выключен"
+        }
         val dialog = androidx.appcompat.app.AlertDialog.Builder(this).setTitle("TG WS Proxy")
             .setNegativeButton("Закрыть", null)
         if (proxy == null) {
@@ -354,13 +359,19 @@ class MainActivity : AppCompatActivity() {
                     catch (_: RuntimeException) { toast("Android запретил запуск службы") }
                 }
         } else {
+            val reply = proxy.lastReply?.let {
+                val time = java.text.SimpleDateFormat("HH:mm:ss", java.util.Locale.ROOT).format(java.util.Date(it.timestamp))
+                "${it.transport} · $time"
+            } ?: "пока нет"
             dialog.setMessage("MTProto · 127.0.0.1:${proxy.localPort}\n" +
+                "Последние данные · $reply\n" +
                 "Принято от клиента — ${proxy.authenticated.get()}\n" +
                 "Подключено WSS — ${proxy.wsReady.get()} · TCP — ${proxy.tcpReady.get()}\n" +
                 "Получено от Telegram — ${proxy.received.get()} Б\n" +
                 "Последняя ошибка WSS — ${proxy.lastError.ifBlank { "нет" }}\n" +
                 "$cfInfo\n" +
                 (if (cf) "CF · ${proxy.cfReady.get()}/${proxy.cfAttempts.get()} · ${proxy.cfReceived.get()} Б\n" +
+                    (if (plain) "WS 80 · ${proxy.plainReady.get()}/${proxy.plainAttempts.get()} · ${proxy.plainReceived.get()} Б\n" else "") +
                     "Последняя ошибка CF — ${proxy.cfError.ifBlank {
                         if (proxy.cfAttempts.get() > 0 && proxy.cfReady.get() == 0) "нет ответа" else "нет"
                     }}\n" else "") + "\n" +
@@ -515,8 +526,14 @@ class MainActivity : AppCompatActivity() {
             put(label((if (value) "[×]  " else "[  ]  ") + title, 16, true).apply {
                 minimumHeight = dp(45)
                 action {
-                    pref.edit().putBoolean(key, !value).apply()
-                    if (key == TelegramProxyService.MOBILE_OPT_IN) TelegramProxyService.proxy?.resetNetwork()
+                    val change = pref.edit().putBoolean(key, !value)
+                    if (key == TelegramProxyService.MOBILE_OPT_IN && value) {
+                        change.remove(TelegramProxyService.WS_OPT_IN).remove(TelegramProxyService.PARTIAL_OPT_IN)
+                    }
+                    change.apply()
+                    if (key == TelegramProxyService.MOBILE_OPT_IN || key == TelegramProxyService.WS_OPT_IN ||
+                        key == TelegramProxyService.PARTIAL_OPT_IN)
+                        TelegramProxyService.proxy?.resetNetwork()
                     else restartIfOn()
                     paintPage()
                 }
@@ -525,6 +542,12 @@ class MainActivity : AppCompatActivity() {
         }
         option(TelegramProxyService.MOBILE_OPT_IN, "Telegram · резерв на SIM", false,
             "При сбое прямого соединения использует сторонние узлы Cloudflare из tg-ws-proxy. Узел видит IP и метаданные. На Wi-Fi резерв недоступен.")
+        if (pref.getBoolean(TelegramProxyService.MOBILE_OPT_IN, false)) {
+            option(TelegramProxyService.WS_OPT_IN, "Telegram · WS на SIM", false,
+                "Если порт 443 недоступен, использует для резерва порт 80 без внешнего TLS. MTProto сохраняется. Оператор видит адрес узла и может вмешиваться в соединение.")
+            option(TelegramProxyService.PARTIAL_OPT_IN, "Telegram · частичный доступ", false,
+                "Пробовать резерв, даже если Android не подтвердил интернет на SIM. Поможет, только если доступен хотя бы один узел. Повторные попытки расходуют трафик.")
+        }
         val legacyQuic = pref.getBoolean("block_quic", false)
         option(NetworkPlan.quicKey(NetworkPlan.MOBILE), "Отключить QUIC на SIM", legacyQuic, "Если видео зависает в мобильной сети, попробуй этот режим. Блокирует UDP 443 для всех приложений через VPN на SIM.")
         option(NetworkPlan.quicKey(NetworkPlan.WIFI), "Отключить QUIC на Wi-Fi", legacyQuic, "Блокирует UDP 443 через VPN только в Wi-Fi. При смене сети режим меняется автоматически.")

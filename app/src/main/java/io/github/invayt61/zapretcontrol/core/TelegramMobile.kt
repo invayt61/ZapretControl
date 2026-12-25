@@ -12,7 +12,8 @@ import java.util.concurrent.atomic.AtomicInteger
 internal class TelegramMobile(
     val factory: WebSocket.Factory,
     private val isCellularDefault: () -> Boolean,
-    private val clock: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) }
+    private val clock: () -> Long = { TimeUnit.NANOSECONDS.toMillis(System.nanoTime()) },
+    private val wsOptIn: () -> Boolean = { false }
 ) {
     companion object {
         // Flowseal/tg-ws-proxy @22e3bb1 .github/cfproxy-domains.txt, decoded at build time.
@@ -38,8 +39,14 @@ internal class TelegramMobile(
             "stopblocking.co.uk",
             "nothingthere.co.uk",
         )
-        fun eligible(enabled: Boolean, same: Boolean, cell: Boolean, wifi: Boolean, vpn: Boolean, validated: Boolean) =
-            enabled && same && cell && !wifi && !vpn && validated
+        private val dataCenters = setOf(1, 2, 3, 4, 5, 203)
+        internal val relayHosts = dataCenters.flatMap { dc -> domains.map { "kws$dc.$it" } }.toSet()
+        private fun known(dc: Int, host: String) = host in relayHosts && host.startsWith("kws$dc.")
+
+        fun eligible(
+            enabled: Boolean, same: Boolean, cell: Boolean, wifi: Boolean, vpn: Boolean,
+            validated: Boolean, internet: Boolean, captive: Boolean, partialOptIn: Boolean
+        ) = enabled && same && cell && !wifi && !vpn && internet && !captive && (validated || partialOptIn)
     }
 
     private val cursor = AtomicInteger(java.security.SecureRandom().nextInt(domains.size))
@@ -50,7 +57,7 @@ internal class TelegramMobile(
     // At most eight unproven relay attempts per minute across all DCs.
     // Existing working destinations are never blocked by other DCs failing.
     @Synchronized fun reserve(dc: Int, host: String): Boolean {
-        if (!available() || domains.none { host == "kws$dc.$it" }) return false
+        if (!available() || !known(dc, host)) return false
         if (preferred[dc] == host) return true
         val now = clock()
         while (pending.isNotEmpty() && now - pending.first >= 60_000L) pending.removeFirst()
@@ -61,6 +68,13 @@ internal class TelegramMobile(
 
     fun available() = runCatching { isCellularDefault() }.getOrDefault(false)
 
+    // Explicit choice of transport for the relay only. Never downgrade on a TLS error.
+    fun usePlainWs(dc: Int, host: String) = known(dc, host) && available() &&
+        runCatching { wsOptIn() }.getOrDefault(false)
+
+    fun permits(dc: Int, host: String, plain: Boolean) =
+        if (plain) usePlainWs(dc, host) else known(dc, host) && available()
+
     @Synchronized fun shouldTryDirect(dc: Int): Boolean =
         !available() || (retryAt[dc] ?: Long.MIN_VALUE) <= clock()
 
@@ -69,7 +83,7 @@ internal class TelegramMobile(
     }
 
     @Synchronized fun candidates(dc: Int): List<String> {
-        if (!available() || dc !in listOf(1, 2, 3, 4, 5, 203)) return emptyList()
+        if (!available() || dc !in dataCenters) return emptyList()
         val out = linkedSetOf<String>()
         preferred[dc]?.let { out.add(it) }
         while (out.size < 2) {
@@ -80,7 +94,7 @@ internal class TelegramMobile(
     }
 
     @Synchronized fun success(dc: Int, host: String) {
-        if (available() && domains.any { host == "kws$dc.$it" }) preferred[dc] = host
+        if (available() && known(dc, host)) preferred[dc] = host
     }
 
     @Synchronized fun failed(dc: Int, host: String) {

@@ -24,6 +24,8 @@ class TelegramProxyService : Service() {
         const val CHANGED = "io.github.invayt61.zapretcontrol.TG_CHANGED"
         const val CLIENT = "org.telegram.messenger"
         const val MOBILE_OPT_IN = "telegram_cf_mobile"
+        const val WS_OPT_IN = "telegram_ws80_mobile"
+        const val PARTIAL_OPT_IN = "telegram_partial_mobile"
         private const val CHANNEL = "TelegramLocal"
         private const val ID = 143
         @Volatile internal var proxy: TgWsProxy? = null
@@ -42,16 +44,23 @@ class TelegramProxyService : Service() {
     @Volatile private var closed = false
     private var cfClient: OkHttpClient? = null
     private var cfRoute: TelegramMobile? = null
+    private var cfUsesPlainWs = false
     @Volatile private var cfNetwork: Network? = null
 
     private fun allowed(network: Network): Boolean {
-        if (closed || !getPreferences().getBoolean(MOBILE_OPT_IN, false)) return false
+        val prefs = getPreferences()
+        if (closed || !prefs.getBoolean(MOBILE_OPT_IN, false)) return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
-        return TelegramMobile.eligible(true, cm.activeNetwork == network,
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
-            caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
-            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED))
+        return TelegramMobile.eligible(
+            enabled = true, same = cm.activeNetwork == network,
+            cell = caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR),
+            wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI),
+            vpn = caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN),
+            validated = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED),
+            internet = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET),
+            captive = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL),
+            partialOptIn = prefs.getBoolean(PARTIAL_OPT_IN, false)
+        )
     }
 
     @Synchronized private fun clearRoute() {
@@ -70,7 +79,9 @@ class TelegramProxyService : Service() {
     @Synchronized private fun mobileRoute(): TelegramMobile? {
         val network = cm.activeNetwork ?: return null
         if (!allowed(network)) return null
-        if (cfNetwork == network) return cfRoute
+        // A manual transport change must not inherit the previous port's failures or budget.
+        val plain = getPreferences().getBoolean(WS_OPT_IN, false)
+        if (cfNetwork == network && cfUsesPlainWs == plain) return cfRoute
         clearRoute()
         val client = OkHttpClient.Builder()
             .socketFactory(network.socketFactory)
@@ -88,9 +99,11 @@ class TelegramProxyService : Service() {
             .proxy(java.net.Proxy.NO_PROXY).followRedirects(false).followSslRedirects(false)
             .retryOnConnectionFailure(true).connectTimeout(2100, TimeUnit.MILLISECONDS)
             .readTimeout(5, TimeUnit.SECONDS).writeTimeout(8, TimeUnit.SECONDS).build()
+        cfUsesPlainWs = plain
         cfNetwork = network
         cfClient = client
-        cfRoute = TelegramMobile(client, { allowed(network) })
+        cfRoute = TelegramMobile(client, { allowed(network) },
+            wsOptIn = { plain && getPreferences().getBoolean(WS_OPT_IN, false) })
         return cfRoute
     }
 

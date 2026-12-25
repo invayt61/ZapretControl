@@ -17,11 +17,13 @@ class MtProtoTest {
     private val secret = Bytes.fromHex("0123456789abcdef0123456789abcdef")
 
     @Test
-    fun mobileFallbackRequiresExplicitOptInAndSingleValidatedPhysicalNetwork() {
-        for (mask in 0 until 64) {
+    fun mobileFallbackRequiresExplicitOptInAndOnlyUsesAnActiveCellularInternetNetwork() {
+        for (mask in 0 until 512) {
             fun flag(bit: Int) = (mask and (1 shl bit)) != 0
-            assertEquals("mask=$mask", mask == 39,
-                TelegramMobile.eligible(flag(0), flag(1), flag(2), flag(3), flag(4), flag(5)))
+            // 103 = normal validated cellular data. 327 = partial opt-in, 359 = both.
+            assertEquals("mask=$mask", mask in setOf(103, 327, 359),
+                TelegramMobile.eligible(flag(0), flag(1), flag(2), flag(3), flag(4), flag(5),
+                    flag(6), flag(7), flag(8)))
         }
     }
 
@@ -66,6 +68,108 @@ class MtProtoTest {
         assertTrue(pool.reserve(4, other))
         assertFalse(pool.reserve(2, other))
         assertFalse(pool.reserve(2, "kws2.other.invalid"))
+    }
+
+    @Test
+    fun onlyExactRelayHostsCanUseWsAndBothPermissionsAreRequired() {
+        var sim = true
+        var optIn = false
+        val factory = okhttp3.OkHttpClient()
+        val pool = TelegramMobile(factory, { sim }, wsOptIn = { optIn })
+        val host = pool.candidates(4).first()
+        assertTrue(pool.permits(4, host, false))
+        assertFalse(pool.permits(4, host, true))
+        optIn = true
+        assertTrue(pool.permits(4, host, true))
+        assertFalse(pool.permits(2, host, true))
+        assertFalse(pool.permits(4, "kws4.web.telegram.org", true))
+        assertFalse(pool.permits(4, "$host.example", true))
+        assertFalse(pool.reserve(99, host.replace("kws4.", "kws99.")))
+        assertFalse(TelegramMobile(factory, { true }).usePlainWs(4, host))
+        sim = false
+        assertFalse(pool.permits(4, host, true))
+        assertFalse(pool.permits(4, host, false))
+    }
+
+    @Test
+    fun androidCleartextExceptionsMatchExactRelayHostSet() {
+        val xml = javax.xml.parsers.DocumentBuilderFactory.newInstance().newDocumentBuilder()
+            .parse(java.io.File("src/main/res/xml/network_security_config.xml"))
+        val base = xml.getElementsByTagName("base-config")
+        assertEquals(1, base.length)
+        assertEquals("false", base.item(0).attributes.getNamedItem("cleartextTrafficPermitted").nodeValue)
+        val configs = xml.getElementsByTagName("domain-config")
+        assertEquals(1, configs.length)
+        assertEquals("true", configs.item(0).attributes.getNamedItem("cleartextTrafficPermitted").nodeValue)
+        val names = xml.getElementsByTagName("domain")
+        assertEquals(TelegramMobile.relayHosts, (0 until names.length).map {
+            val node = names.item(it)
+            assertEquals("false", node.attributes.getNamedItem("includeSubdomains").nodeValue)
+            node.textContent
+        }.toSet())
+    }
+
+    @Test(timeout = 8000)
+    fun onlyRelayUsesSelectedPortAndRevocationStopsSending() {
+        for (plain in listOf(false, true)) {
+            val enabled = java.util.concurrent.atomic.AtomicBoolean(plain)
+            val sim = java.util.concurrent.atomic.AtomicBoolean(true)
+            val opened = java.util.concurrent.LinkedBlockingQueue<okhttp3.HttpUrl>()
+            val reply = java.util.concurrent.atomic.AtomicReference<() -> Unit>()
+            val sent = java.util.concurrent.LinkedBlockingQueue<Int>()
+            val factory = object : okhttp3.WebSocket.Factory {
+                override fun newWebSocket(request: okhttp3.Request, listener: okhttp3.WebSocketListener): okhttp3.WebSocket {
+                    val socket = object : okhttp3.WebSocket {
+                        override fun request() = request
+                        override fun queueSize() = 0L
+                        override fun send(text: String) = false
+                        override fun send(bytes: okio.ByteString) = sent.offer(bytes.size)
+                        override fun close(code: Int, reason: String?) = true
+                        override fun cancel() = Unit
+                    }
+                    opened.offer(request.url)
+                    if (request.url.host in TelegramMobile.relayHosts) {
+                        reply.set { listener.onMessage(socket, okio.ByteString.of(1, 2, 3)) }
+                        listener.onOpen(socket, okhttp3.Response.Builder().request(request)
+                            .protocol(okhttp3.Protocol.HTTP_1_1).code(101).message("OK")
+                            .header("Sec-WebSocket-Protocol", "binary").build())
+                    } else listener.onFailure(socket, java.net.ConnectException(), null)
+                    return socket
+                }
+            }
+            val pool = TelegramMobile(factory, { sim.get() }, wsOptIn = { enabled.get() })
+            TgWsProxy(secret, 0, factory, { pool }) { error("No TCP expected") }.use { server ->
+                server.start()
+                java.net.Socket("127.0.0.1", server.localPort).use { client ->
+                    client.soTimeout = 1500
+                    val tg = Client(secret, MtConst.PROTO_TAG_SECURE, 4)
+                    client.getOutputStream().write(tg.init)
+                    assertEquals(64, sent.poll(2, java.util.concurrent.TimeUnit.SECONDS))
+                    val direct = opened.remove()
+                    assertEquals(443, direct.port)
+                    assertEquals("kws4.web.telegram.org", direct.host)
+                    val relay = opened.remove()
+                    assertTrue(relay.host in TelegramMobile.relayHosts)
+                    assertEquals(if (plain) 80 else 443, relay.port)
+                    assertEquals("/apiws", relay.encodedPath)
+                    assertTrue(opened.isEmpty())
+                    assertEquals(if (plain) 1 else 0, server.plainReady.get())
+                    assertNull(server.lastReply)
+                    reply.get().invoke()
+                    assertEquals(if (plain) "WS 80" else "CF WSS", server.lastReply?.transport)
+                    assertEquals(if (plain) 3L else 0L, server.plainReceived.get())
+                    assertEquals(3L, server.cfReceived.get())
+                    repeat(3) { assertTrue(client.getInputStream().read() >= 0) }
+                    if (plain) enabled.set(false) else sim.set(false)
+                    client.getOutputStream().write(tg.enc.update(byteArrayOf(8, 0, 0, 0) + Bytes.random(8)))
+                    assertEquals(-1, client.getInputStream().read())
+                    assertTrue(sent.isEmpty())
+                    assertTrue(opened.isEmpty())
+                    server.resetNetwork()
+                    assertNull(server.lastReply)
+                }
+            }
+        }
     }
 
     @Test(timeout = 5000)
