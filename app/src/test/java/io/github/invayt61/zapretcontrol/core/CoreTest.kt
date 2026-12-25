@@ -467,16 +467,35 @@ class CoreTest {
         assertFalse(TelegramTransport.binaryStream(ByteArray(63)))
     }
 
-    @Test(timeout = 9000) fun telegramRetriesOnlyUnconnectedSocketAndNeverReplaysTheStream() {
+    @Test(timeout = 9000) fun telegramRetriesOnlyUnconnectedSocketAndNeverReplaysTheStream() =
+        checkTelegramRetry(true)
+
+    @Test(timeout = 9000) fun telegramCanRetryExactlyOneOtherAddressOnSameDc() =
+        checkTelegramRetry(false)
+
+    @Test fun dcFallbackNeverCrossesTheDcBoundaryOrChangesPort() {
+        val first = InetSocketAddress(InetAddress.getByName("149.154.167.51"), 443)
+        val second = InetSocketAddress(InetAddress.getByName("95.161.76.100"), 443)
+        assertEquals(second, TelegramTransport.peer(first))
+        assertEquals(first, TelegramTransport.peer(second))
+        for (port in listOf(80, 5222, 8443)) assertNull(TelegramTransport.peer(InetSocketAddress(first.address, port)))
+        for (ip in listOf("149.154.167.91", "149.154.167.50", "149.154.175.50", "95.161.76.101")) {
+            assertNull(TelegramTransport.peer(InetSocketAddress(InetAddress.getByName(ip),443)))
+        }
+    }
+
+    private fun checkTelegramRetry(usePort: Boolean) {
         val dc = InetAddress.getByName("149.154.167.51")
-        val ports = java.util.concurrent.LinkedBlockingQueue<Int>()
+        val original = InetSocketAddress(dc, 443)
+        val alternate = if (usePort) InetSocketAddress(dc, 5222)
+            else InetSocketAddress(InetAddress.getByName("95.161.76.100"), 443)
+        val destinations = java.util.concurrent.LinkedBlockingQueue<InetSocketAddress>()
         ServerSocket(0, 4, local).use { server ->
             server.soTimeout = 4500
             val unused = ServerSocket(0, 1, local).use { it.localPort }
-            val relay = Relay("auto", false, telegramPorts = true) { dest ->
-                check(dest.address == dc)
-                ports.offer(dest.port)
-                InetSocketAddress(local, if (dest.port == 443) unused else server.localPort)
+            val relay = Relay("auto", false, telegramPorts = usePort) { dest ->
+                destinations.offer(dest)
+                InetSocketAddress(local, if (dest == original) unused else server.localPort)
             }
             val pump = thread(isDaemon = true) { relay.run() }
             try {
@@ -490,12 +509,93 @@ class CoreTest {
                         assertEquals(73, client.getInputStream().read())
                     }
                     assertEquals(-1, client.getInputStream().read())
-                    assertEquals(listOf(443, 5222), ports.toList())
+                    assertEquals(listOf(original, alternate), destinations.toList())
                     assertEquals(1L, relay.telegramConnections)
-                    assertEquals(1L, relay.telegramFallbacks)
+                    assertEquals(if (usePort) 1L else 0L, relay.telegramFallbacks)
+                    assertEquals(if (usePort) 0L else 1L, relay.telegramPeers)
                     assertEquals(1L, relay.telegramReplies)
                 }
             } finally { relay.close(); pump.join(2000) }
         }
+    }
+
+    @Test fun mediaNamesAndNetworkCountersExcludeUnrelatedDestinations() {
+        val stats = FlowStats()
+        assertSame(stats.video, stats.byHost("rr1.example.googlevideo.com"))
+        assertSame(stats.youtube, stats.byHost("youtubei.googleapis.com"))
+        assertNull(stats.byHost("othergooglevideo.com"))
+        assertNull(stats.byHost("www.youtube.com.example"))
+        for (ip in listOf("91.108.4.0", "91.108.59.255", "149.154.175.255", "91.105.193.20", "95.161.76.100")) {
+            assertTrue(ip, FlowStats.telegramV4(InetAddress.getByName(ip)))
+        }
+        for (ip in listOf("91.108.24.0", "91.108.60.1", "149.154.159.255", "91.105.194.1", "95.161.76.101", "::1")) {
+            assertFalse(ip, FlowStats.telegramV4(InetAddress.getByName(ip)))
+        }
+    }
+
+    @Test(timeout = 9000) fun videoFailoverBeforeAnyConnectionKeepsAllClientBytes() {
+        val host = "rr1.test.googlevideo.com"
+        val a = InetAddress.getByName("11.2.3.4")
+        val b = InetAddress.getByName("11.2.3.5")
+        val destinations = java.util.concurrent.LinkedBlockingQueue<InetAddress>()
+        ServerSocket(0, 4, local).use { server ->
+            server.soTimeout = 4800
+            val unused = ServerSocket(0, 1, local).use { it.localPort }
+            val relay = Relay("auto", false) { dest ->
+                destinations.offer(dest.address)
+                InetSocketAddress(local, if (dest.address == a) unused else server.localPort)
+            }
+            val pump = thread(isDaemon = true) { relay.run() }
+            try {
+                relay.resolved(host, listOf(a, b))
+                relay.connect(InetSocketAddress(a, 443)).use { client ->
+                    val payload = hello(host, byteArrayOf(11,12,13))
+                    client.getOutputStream().write(payload)
+                    server.accept().use { out ->
+                        out.soTimeout = 1600
+                        val framed = Hello.parse(payload, payload.size)!!.format(payload, payload.size, Route.MEDIA)
+                        assertArrayEquals(framed, out.receiveBytes(framed.size))
+                        out.getOutputStream().write(answer)
+                        assertArrayEquals(answer, client.receiveBytes(answer.size))
+                    }
+                    assertEquals(listOf(a, b), destinations.toList())
+                    assertEquals(0L, relay.retries)
+                    assertEquals(1L, relay.switched)
+                    assertEquals(2L, relay.flows.video.opened)
+                    assertEquals(1L, relay.flows.video.connected)
+                    assertEquals(1L, relay.flows.video.replies)
+                    assertEquals(answer.size.toLong(), relay.flows.video.bytes)
+                }
+            } finally { relay.close(); pump.join(2000) }
+        }
+    }
+
+    @Test fun pacedRecordsPreserveBytesAndNeverSplitTrailingData() {
+        for (host in listOf("a", "youtubei.googleapis.com", "rr1.test.googlevideo.com", "m.youtube.com")) {
+            val tail = byteArrayOf(23,3,3,0,2,72,73)
+            val payload = hello(host, tail)
+            val h = Hello.parse(payload, payload.size)!!
+            val pieces = h.format(payload, payload.size, Route.MEDIA)
+            val first = Route.MEDIA.firstWrite(h)
+            val second = Route.MEDIA.secondWrite(h)
+            assertEquals(5 + pieces.u16(3), first)
+            if (second != 0) assertEquals(5 + pieces.u16(first + 3), second)
+            val last = first + second
+            assertEquals(pieces.size - tail.size, last + 5 + pieces.u16(last + 3))
+            assertArrayEquals(tail, pieces.takeLast(tail.size).toByteArray())
+            assertArrayEquals(payload, h.format(payload, payload.size, Route.PACED))
+        }
+    }
+
+    @Test fun mediaFallbackIsBoundToOneHostAndCyclesWithoutAffectingOtherSites() {
+        val m = RouteMemory("auto")
+        val host = "sample.googlevideo.com"
+        for (route in listOf(Route.MEDIA, Route.PACED, Route.RECORDS, Route.TCP, Route.NAME, Route.PLAIN)) {
+            assertEquals(route, m.select(host, 50))
+            m.observe(host, route, false, 50)
+            assertEquals(Route.RECORDS, m.select("discord.com", 50))
+        }
+        assertEquals(Route.MEDIA, m.select(host, 50))
+        assertEquals(Route.PLAIN, RouteMemory("plain").select(host, 50))
     }
 }

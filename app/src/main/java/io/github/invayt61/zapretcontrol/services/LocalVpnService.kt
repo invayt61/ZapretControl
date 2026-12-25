@@ -126,9 +126,11 @@ class LocalVpnService : LifecycleVpnService() {
                     val servers = if (dns == "1.1.1.1") {
                         setOf(java.net.InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)))
                     } else cm.getLinkProperties(network)?.dnsServers.orEmpty().toSet()
+                    val strict = Build.VERSION.SDK_INT >= 28 && cm.getLinkProperties(network)?.privateDnsServerName != null
                     val smallSegments = prefs.getBoolean("small_segments", true)
                     val relay = Relay(mode, prefs.getBoolean("block_quic", false), dnsServers = servers,
                         adapt = prefs.getBoolean("adaptive_address", true),
+                        videoDns = !strict && dns == "1.1.1.1" && prefs.getBoolean("video_dns", false),
                         telegramPorts = prefs.getBoolean("telegram_ports", false),
                         configureSocket = { socket ->
                             if (smallSegments && Build.VERSION.SDK_INT >= 29) {
@@ -157,7 +159,6 @@ class LocalVpnService : LifecycleVpnService() {
                     Log.i(TAG, "Connected $type mode=$mode")
                     notifyState("Локальный VPN включён", connected = true)
                     if (relay.adaptive && prefs.getBoolean("auto_discord", false)) {
-                        val strict = Build.VERSION.SDK_INT >= 28 && cm.getLinkProperties(network)?.privateDnsServerName != null
                         val resolver = PageProbe.resolver(dns == "1.1.1.1", strict)
                         discordJob = lifecycleScope.launch(Dispatchers.IO) {
                             try {

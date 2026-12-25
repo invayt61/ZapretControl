@@ -57,12 +57,26 @@ internal data class Hello(val end: Int, val hostStart: Int, val host: String, va
         }
     }
 
+    // Keep both pieces non-empty even on very short names. Prefer the registered
+    // service label over the generated node prefix on long media names.
+    val mediaCut: Int
+        get() {
+            val label = when {
+                FlowStats.isVideo(host) -> "googlevideo.com"
+                host.endsWith("youtube.com") -> "youtube.com"
+                else -> host
+            }
+            return hostStart + host.length - label.length + label.length / 2
+        }
+
     /** Only record boundaries change. The handshake and any following records stay byte-for-byte intact. */
     fun format(input: ByteArray, size: Int, route: Route): ByteArray {
         if (!route.reframe) return input.copyOf(size)
         val boundaries = when (route) {
             Route.RECORDS -> if (hostStart + 1 < end) intArrayOf(6, hostStart + 1, end)
                 else intArrayOf(6, hostStart, end)
+            Route.MEDIA -> if (mediaCut > hostStart) intArrayOf(hostStart, mediaCut, end)
+                else intArrayOf(hostStart, end)
             Route.NAME -> intArrayOf(hostStart + host.length / 2, end)
             else -> error("Plain data needs no framing")
         }
@@ -87,17 +101,28 @@ internal fun ByteArray.byte(i: Int) = this[i].toInt() and 255
 internal fun ByteArray.u16(i: Int) = (byte(i) shl 8) or byte(i + 1)
 
 internal enum class Route(val id: String, val reframe: Boolean = false) {
-    RECORDS("records", true), TCP("tcp"), NAME("name", true), PLAIN("plain");
+    RECORDS("records", true), TCP("tcp"), NAME("name", true), PLAIN("plain"),
+    MEDIA("media", true), PACED("paced");
 
     fun firstWrite(hello: Hello) = when (this) {
         RECORDS, TCP -> 1
+        MEDIA -> hello.hostStart
+        PACED -> hello.mediaCut
         NAME -> hello.hostStart + hello.host.length / 2
         PLAIN -> 0
     }
 
-    fun secondWrite(hello: Hello) = if (this == TCP) hello.hostStart + hello.host.length / 2 - 1 else 0
+    fun secondWrite(hello: Hello) = when {
+        this == TCP -> hello.hostStart + hello.host.length / 2 - 1
+        this == MEDIA && hello.mediaCut > hello.hostStart -> hello.mediaCut - hello.hostStart + 5
+        else -> 0
+    }
+
+    val spacingMs get() = if (this == MEDIA || this == PACED) 65L else 12L
 
     fun next() = when (this) {
+        MEDIA -> PACED
+        PACED -> RECORDS
         RECORDS -> TCP
         TCP -> NAME
         NAME -> PLAIN
@@ -115,11 +140,18 @@ internal class RouteMemory(private val mode: String) {
     val automatic = fixed == null
 
     fun select(host: String, now: Long): Route =
-        fixed ?: cache[host]?.takeIf { it.expiry > now }?.route ?: Route.RECORDS
+        fixed ?: cache[host]?.takeIf { it.expiry > now }?.route ?: initial(host)
+
+    private fun initial(host: String) =
+        if (FlowStats.isVideo(host) || FlowStats.isYouTube(host)) Route.MEDIA else Route.RECORDS
 
     fun observe(host: String, attempted: Route, serverHello: Boolean, now: Long) {
         if (fixed != null || attempted != select(host, now)) return
-        val next = if (serverHello) attempted else attempted.next()
+        val next = when {
+            serverHello -> attempted
+            attempted == Route.PLAIN -> initial(host)
+            else -> attempted.next()
+        }
         cache[host] = Choice(next, now + if (serverHello) 30 * 60_000L else 60_000L)
     }
 }

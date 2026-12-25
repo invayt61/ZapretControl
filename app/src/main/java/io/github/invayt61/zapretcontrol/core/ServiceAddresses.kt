@@ -18,7 +18,7 @@ internal class ServiceAddresses {
     }
 
     companion object {
-        private val domains = listOf("youtube.com", "youtubei.googleapis.com", "googlevideo.com",
+        private val domains = listOf("youtube.com", "youtubei.googleapis.com", "youtube.googleapis.com", "googlevideo.com",
             "ytimg.com", "discord.com", "discord.gg", "discordapp.com", "discordapp.net",
             "telegram.org", "t.me")
 
@@ -42,7 +42,8 @@ internal class ServiceAddresses {
         if (!supported(host)) return
         val addresses = records.distinct()
         val old = groups.remove(host)
-        if (ttl <= 0 || addresses.size !in 2..16 || !addresses.all(::publicV4)) return
+        val minCount = if (FlowStats.isVideo(host) || FlowStats.isYouTube(host)) 1 else 2
+        if (ttl <= 0 || addresses.size !in minCount..16 || !addresses.all(::publicV4)) return
         val group = Group(addresses, now + minOf(120_000L, ttl))
         if (old != null) {
             // A new DNS answer can confirm an earlier choice. Never route on expired DNS data.
@@ -76,6 +77,20 @@ internal class ServiceAddresses {
             if (group.failed.size == group.addresses.size) group.failed.clear()
         }
     }
+
+    @Synchronized fun retryGroup(host: String, original: InetAddress, answer: DnsObserver.Answer, now: Long): Boolean {
+        if (!FlowStats.isVideo(host) || original !in answer.records || answer.ttlMillis <= 0 ||
+            answer.records.distinct().size !in 2..16 || !answer.records.all(::publicV4)) return false
+        // Never displace a route that succeeded while the extra lookup was in flight.
+        if (group(host, original, now)?.best(now) != null) return false
+        replace(host, answer.records, now, answer.ttlMillis)
+        observe(host, original, false, now)
+        return true
+    }
+
+    @Synchronized fun hasMedia(ip: InetAddress, now: Long) =
+        groups.any { (name, group) -> group.expires > now && ip in group.addresses &&
+            (FlowStats.isVideo(name) || FlowStats.isYouTube(name)) }
 
     @Synchronized fun hasChoice(ip: InetAddress, now: Long): Boolean =
         groups.values.any { it.expires > now && ip in it.addresses && (it.best(now) != null || ip in it.failed) }

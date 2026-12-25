@@ -331,7 +331,64 @@ class MainActivity : AppCompatActivity() {
         }, top = 12)
         put(button(if (enabled) "Остановить" else if (waitingForConsent) "Ожидаю разрешения…" else "Включить",
             primary = true) { toggle() }.apply { isEnabled = !waitingForConsent }, top = 16)
+        if (enabled) put(button("YouTube в браузере", small = true) { videoDialog() }, top = 10)
         put(label("Локальный VPN  /  без root", 14).apply { gravity = Gravity.CENTER }, top = 8)
+    }
+
+    private fun videoDialog() {
+        val link = EditText(this).apply {
+            hint = "https://youtu.be/…"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine()
+            isSaveEnabled = false
+            filters = arrayOf(android.text.InputFilter.LengthFilter(2048))
+        }
+        val panel = column().apply {
+            setPadding(dp(22), dp(10), dp(22), dp(5))
+            put(label("Вставь ссылку на ролик. В браузер передаётся только его идентификатор.", 15, regular = true))
+            put(link, top = 5)
+            put(label("«Таймер» открывает минутное видео без музыки для проверки воспроизведения.", 14, regular = true), top = 8)
+        }
+        val dialog = androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("YouTube в браузере")
+            .setView(panel)
+            .setNeutralButton("Таймер") { _, _ -> showVideo(YouTubeLink.SAMPLE) }
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Открыть", null)
+            .show()
+        dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val url = YouTubeLink.mobile(link.text.toString())
+            if (url == null) link.error = "Нужна ссылка HTTPS на видео YouTube"
+            else { dialog.dismiss(); showVideo(url) }
+        }
+    }
+
+    private fun showVideo(url: String) {
+        if (!LocalVpnService.enabled || LocalVpnService.engine == null) {
+            toast("Дождись подключения VPN")
+            return
+        }
+        // Resolve an ordinary web link without starting it. Pin the real link to a browser
+        // so Android's verified YouTube handler cannot take it back to the native client.
+        val generic = Intent(Intent.ACTION_VIEW, Uri.parse("https://browser.invalid/"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val flags = android.content.pm.PackageManager.MATCH_DEFAULT_ONLY
+        val browsers = packageManager.queryIntentActivities(generic, flags)
+            .map { it.activityInfo.packageName }.distinct()
+        val preferred = packageManager.resolveActivity(generic, flags)?.activityInfo?.packageName
+        val options = browsers.sortedByDescending { it == preferred }.map {
+            Intent(Intent.ACTION_VIEW, Uri.parse(url)).setPackage(it).addCategory(Intent.CATEGORY_BROWSABLE)
+        }
+        if (options.isEmpty()) return toast("Не найден браузер для HTTPS")
+        try {
+            if (options.size == 1 || preferred in browsers) startActivity(options.first())
+            else startActivity(Intent.createChooser(options.first(), "Выбери браузер")
+                .putExtra(Intent.EXTRA_INITIAL_INTENTS, options.drop(1).toTypedArray()))
+        } catch (_: ActivityNotFoundException) {
+            toast("Браузер недоступен")
+        } catch (_: SecurityException) {
+            toast("Android запретил запуск браузера")
+        }
     }
 
     private fun toggle() {
@@ -402,12 +459,13 @@ class MainActivity : AppCompatActivity() {
             }, top = 6)
             note(help, 0)
         }
+        option("video_dns", "Уточнять DNS видео", false, "При сбое Googlevideo в авторежиме проверяет то же имя через DNS Cloudflare по HTTPS. До 4 запросов в минуту. Только при выборе 1.1.1.1 без фиксированного частного DNS.")
         option("auto_discord", "Автоподбор Discord", false, "При запуске и смене сети в авторежиме проверяет до пяти адресов discord.com. До 320 КиБ данных страниц за один подбор, до двух подборов за 10 минут на тип сети.")
-        option("adaptive_address", "Выбор адреса", true, "В авторежиме можно выбрать другой адрес того же сайта из DNS. При смене сети память очищается.")
+        option("adaptive_address", "Выбор адреса", true, "В авторежиме можно выбрать другой адрес из DNS того же сайта. Для Telegram DC2 возможен переход на второй адрес того же центра данных.")
         if (Build.VERSION.SDK_INT >= 29) {
             option("small_segments", "Короткие сегменты TCP", true, "В авторежиме с выбором адреса запрашивает сегменты до 1200 байт для HTTPS.")
         }
-        option("telegram_ports", "Тест порта Telegram", false, "Эксперимент для авторежима с выбором адреса. Если подключение на 443 не удалось, пробует 5222 того же узла. Может мешать работе клиента с фиксированным портом.")
+        option("telegram_ports", "Тест порта Telegram", false, "Если порт 443 недоступен, пробует 5222 того же узла вместо смены адреса. Не включай, если клиент требует фиксированный порт.")
         option("block_quic", "Отключить QUIC", false, "Блокирует UDP на порту 443. По умолчанию приложения могут использовать HTTP/3.")
         option("ipv6_enable", "Поддержка IPv6", false, "Включи для сетей, где доступен IPv6. По умолчанию VPN работает через IPv4.")
         rule()
@@ -439,6 +497,15 @@ class MainActivity : AppCompatActivity() {
         note(NetworkPlan.label(LocalVpnService.activeType ?: type))
         if (relay != null) {
             rule()
+            put(label("Соединения", 17, true), top = 12)
+            note("Попытки / TCP подключён / есть данные · получено")
+            note("YouTube · ${relay.flows.youtube.summary()}")
+            note("Googlevideo · ${relay.flows.video.summary()}")
+            relay.flows.videoMethods().takeIf { it.isNotEmpty() }?.let { note("Видео · $it") }
+            relay.mediaLookup?.let { note("Видео DNS · запросов ${it.checks}, ответов ${it.answers}, замен ${it.choices}") }
+            note("Telegram 443 · ${relay.flows.telegram.summary()}")
+            note("Telegram прочие · ${relay.flows.telegramAlt.summary()}")
+            note("Счётчики TCP по имени TLS или сети Telegram. UDP сюда не входит.")
             put(label("Начало соединений TLS", 17, true), top = 12)
             note("С изменёнными границами записей — " + relay.framed)
             note("Ответов ServerHello — " + relay.answers)
@@ -447,7 +514,7 @@ class MainActivity : AppCompatActivity() {
             if (relay.adaptive) {
                 relay.discordStatus?.let { note("Discord · $it") }
                 note("Ответов DNS — " + relay.dnsAnswers + ", смен адреса — " + relay.switched)
-                if (relay.telegramPorts) note("Telegram · попыток — ${relay.telegramConnections}, на 5222 — ${relay.telegramFallbacks}, с ответом — ${relay.telegramReplies}")
+                if (relay.telegramConnections > 0) note("Telegram · смен адреса — ${relay.telegramPeers}, на 5222 — ${relay.telegramFallbacks}, с ответом — ${relay.telegramReplies}")
                 note("Крупных передач — " + relay.learned + ", ответов UDP/443 — " + relay.udpResponses)
             }
             note("Ответ сервера означает начало обмена. Доступность страницы проверяется отдельно.")

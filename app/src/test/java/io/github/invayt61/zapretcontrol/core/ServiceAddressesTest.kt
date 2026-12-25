@@ -178,4 +178,31 @@ class ServiceAddressesTest {
         assertTrue(PageProbe.candidates(DnsObserver.Answer(listOf(first), 10)).isEmpty())
         assertEquals(entries, PageProbe.candidates(DnsObserver.Answer(entries, 10)))
     }
+
+    @Test fun lookupBudgetAllowsOnlyVideoHostnamesAndFourPerMinute() {
+        val budget = VideoDns.Budget()
+        for (host in listOf("youtube.com", "googlevideo.com.test", "somegooglevideo.com"))
+            assertFalse(budget.allow(host, 10))
+        for (i in 1..4) {
+            assertTrue(budget.allow("rr$i.googlevideo.com", 10))
+            assertFalse(budget.allow("rr$i.googlevideo.com", 11))
+        }
+        assertFalse(budget.allow("rr5.googlevideo.com", 60009))
+        assertTrue(budget.allow("rr5.googlevideo.com", 60010))
+    }
+
+    @Test fun videoAddressRefreshRequiresOriginalAndProtectsSuccess() {
+        val host = "rr1.test.googlevideo.com"
+        val answer = DnsObserver.Answer(entries, 3000)
+        assertFalse(book.retryGroup(host, server.address, answer, 0))
+        assertFalse(book.retryGroup(name, first, answer, 0))
+        assertFalse(book.retryGroup(host, first, answer.copy(ttlMillis = 0), 0))
+        assertFalse(book.retryGroup(host, first, answer.copy(records = listOf(first)), 0))
+        assertTrue(book.retryGroup(host, first, answer, 1000))
+        assertEquals(other, book.choose(host, first, 1010, false))
+        book.observe(host, first, true, 1020)
+        assertFalse(book.retryGroup(host, first, answer, 1030))
+        assertEquals(first, book.choose(host, first, 1040, false))
+        assertNull(book.choose(host, first, 4000, false))
+    }
 }
