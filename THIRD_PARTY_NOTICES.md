@@ -18,7 +18,7 @@
 
 ## Earlier prototype only
 
-The following notices refer to the archived prototype tagged `prototype-1.0.0`. The current Android app does not ship ByeDPI, its payloads or TG WS Proxy.
+The following notices refer to the [archived prototype](https://github.com/invayt61/ZapretControl/tree/ed5e9d9c667d67244111ff7934535e65fb6aae10). The current Android app omits ByeDPI and its payloads. Its separate Telegram service uses the transport code credited in the alpha08 section above.
 
 ### ByeDPI
 

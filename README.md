@@ -1,11 +1,15 @@
 # Zapret Control для Android
 
+[Скачать APK 1.1.0-alpha09 для ARM64](https://github.com/invayt61/ZapretControl/releases/download/android-v1.1.0-alpha09/ZapretControl-1.1.0-alpha09-arm64.apk) · [Описание выпуска](https://github.com/invayt61/ZapretControl/releases/tag/android-v1.1.0-alpha09) · [Настройка Telegram](#telegram-через-отдельный-tg-ws-proxy)
+
+Это тестовый APK с отладочной подписью. Перед установкой проверьте SHA-256 в описании выпуска. Совместимость с будущей релизной подписью не гарантируется.
+
 Самостоятельный проект для Android 7.0+ на ARM64. Интерфейс основан на рабочем столе Zapret Control для Windows. Пакет `io.github.invayt61.zapretcontrol` устанавливается рядом с Zapret Direct. Ядро проходит испытания. Результат оценивайте в приложениях. Успешная загрузка сайта не гарантирует работу видео, сообщений или звонков.
 
 ## Версии
 
-* Ветка `independent-core` содержит версию 1.1.0-alpha09, versionCode 10. Основной VPN использует собственное ядро Kotlin. Код tg-ws-proxy применяется в отдельном модуле Telegram.
-* Тег `prototype-1.0.0` сохраняет контрольную версию на основе Zapret Direct 1.2.0 с ByeDPI. У неё тот же идентификатор пакета и меньший versionCode. Для тестирования на одном устройстве учитывайте запрет Android на обычное понижение версии.
+* Ветка `android` содержит версию 1.1.0-alpha09, versionCode 10. Основной VPN использует собственное ядро Kotlin. Код tg-ws-proxy применяется в отдельном модуле Telegram. [Версия для Windows](https://github.com/invayt61/ZapretControl/tree/main) находится в ветке `main`.
+* [Первый прототип](https://github.com/invayt61/ZapretControl/tree/ed5e9d9c667d67244111ff7934535e65fb6aae10) основан на Zapret Direct 1.2.0 с ByeDPI. У него тот же идентификатор пакета и меньший versionCode. Для тестирования на одном устройстве учитывайте запрет Android на обычное понижение версии.
 
 ## Как это работает
 
@@ -97,4 +101,4 @@ Android создаёт локальный VPN после системного п
 
 На рабочей станции запускайте `.\build-local.cmd` из корня проекта. Сборка по умолчанию работает с локальным кэшем Gradle, запускает тесты и проверяет подпись APK. Если зависимости ещё не скачаны, используйте `.\build-local.cmd --online`. Путь к JDK и SDK можно задать переменными JAVA_HOME и ANDROID_HOME. Через Gradle Wrapper команда сборки и тестов — `.\gradlew.bat :app:assembleDebug :app:testDebugUnitTest`.
 
-Тестовый APK создаётся в `dist/ZapretControl-arm64-debug.apk`. Для распространения нужна отдельная релизная подпись. [Результаты испытаний на Samsung](DEVICE_TESTS.md) · [Лицензии](THIRD_PARTY_NOTICES.md)
+Тестовый APK создаётся в `dist/ZapretControl-arm64-debug.apk`. Для стабильного выпуска нужна отдельная релизная подпись. [Результаты испытаний на Samsung](DEVICE_TESTS.md) · [Лицензии](THIRD_PARTY_NOTICES.md)
