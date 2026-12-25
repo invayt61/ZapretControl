@@ -9,6 +9,8 @@ import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
 import android.util.Log
 import androidx.lifecycle.lifecycleScope
 import io.github.invayt61.zapretcontrol.R
@@ -119,7 +121,24 @@ class LocalVpnService : LifecycleVpnService() {
                     closeEngine()
                     ensureActive()
                     val mode = NetworkPlan.policy(prefs, type)
-                    val relay = Relay(mode, prefs.getBoolean("block_quic", true))
+                    val dns = prefs.getString("dns_ip", "1.1.1.1")
+                    val servers = if (dns == "1.1.1.1") {
+                        setOf(java.net.InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)))
+                    } else cm.getLinkProperties(network)?.dnsServers.orEmpty().toSet()
+                    val smallSegments = prefs.getBoolean("small_segments", true)
+                    val relay = Relay(mode, prefs.getBoolean("block_quic", false), dnsServers = servers,
+                        adapt = prefs.getBoolean("adaptive_address", true),
+                        telegramPorts = prefs.getBoolean("telegram_ports", false),
+                        configureSocket = { socket ->
+                            if (smallSegments && Build.VERSION.SDK_INT >= 29) {
+                                // TCP_MAXSEG is Linux UAPI option 2. Android 10+ returns a duplicate fd.
+                                runCatching {
+                                    ParcelFileDescriptor.fromSocket(socket).use { fd ->
+                                        Os.setsockoptInt(fd.fileDescriptor, OsConstants.IPPROTO_TCP, 2, 1200)
+                                    }
+                                }
+                            }
+                        })
                     engine = relay
                     proxyJob = lifecycleScope.launch(Dispatchers.IO) {
                         try {
@@ -224,7 +243,7 @@ class LocalVpnService : LifecycleVpnService() {
         val port = relay.port
         val dns = sharedPreferences.getString("dns_ip", null) ?: "1.1.1.1"
         val ipv6 = sharedPreferences.getBoolean("ipv6_enable", false)
-        val blockQuic = sharedPreferences.getBoolean("block_quic", true)
+        val blockQuic = sharedPreferences.getBoolean("block_quic", false)
 
         val tun2socksConfig = """
         | misc:

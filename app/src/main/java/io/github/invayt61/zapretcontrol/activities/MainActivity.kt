@@ -402,7 +402,12 @@ class MainActivity : AppCompatActivity() {
             }, top = 6)
             note(help, 0)
         }
-        option("block_quic", "Отключить QUIC", true, "Блокирует UDP на порту 443. Некоторые приложения смогут повторить запрос по TCP. Отключи, если это мешает звонкам или видео.")
+        option("adaptive_address", "Выбор адреса", true, "В авторежиме можно выбрать другой адрес того же сайта из DNS. При смене сети память очищается.")
+        if (Build.VERSION.SDK_INT >= 29) {
+            option("small_segments", "Короткие сегменты TCP", true, "В авторежиме с выбором адреса запрашивает сегменты до 1200 байт для HTTPS.")
+        }
+        option("telegram_ports", "Тест порта Telegram", false, "Эксперимент для авторежима с выбором адреса. Если подключение на 443 не удалось, пробует 5222 того же узла. Может мешать работе клиента с фиксированным портом.")
+        option("block_quic", "Отключить QUIC", false, "Блокирует UDP на порту 443. По умолчанию приложения могут использовать HTTP/3.")
         option("ipv6_enable", "Поддержка IPv6", false, "Включи для сетей, где доступен IPv6. По умолчанию VPN работает через IPv4.")
         rule()
         put(label("DNS", 18, true), top = 12)
@@ -418,7 +423,7 @@ class MainActivity : AppCompatActivity() {
                 }, 1f, side = 2)
             }
         }, top = 8)
-        note("По умолчанию для приложений используется DNS Cloudflare. «Сетевой» оставляет DNS текущего подключения.")
+        note("По умолчанию используется DNS Cloudflare, в том числе для ручной проверки сервисов. «Сетевой» оставляет DNS текущего подключения.")
         if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             put(button("Разрешить уведомления", small = true) {
                 notifications.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -438,6 +443,11 @@ class MainActivity : AppCompatActivity() {
             note("Ответов ServerHello — " + relay.answers)
             note("Нет ответа или ошибка — " + relay.failures)
             note("Резервных попыток — " + relay.retries + ", из них с ответом — " + relay.recovered)
+            if (relay.adaptive) {
+                note("Ответов DNS — " + relay.dnsAnswers + ", смен адреса — " + relay.switched)
+                if (relay.telegramPorts) note("Telegram · попыток — ${relay.telegramConnections}, на 5222 — ${relay.telegramFallbacks}, с ответом — ${relay.telegramReplies}")
+                note("Крупных передач — " + relay.learned + ", ответов UDP/443 — " + relay.udpResponses)
+            }
             note("Ответ сервера означает начало обмена. Доступность страницы проверяется отдельно.")
             put(button("Обновить", small = true) { paintPage() }, top = 12)
         } else note("Статистика появится после включения VPN.")
@@ -475,13 +485,17 @@ class MainActivity : AppCompatActivity() {
         }
         checkButton(false, "Проверить связь")
         checkButton(true, "Проверить загрузку")
-        note("Для загрузки читаем до 64 КБ каждой страницы. «64 КБ и более» означает, что начало страницы загружено. Видео и звонки проверяются отдельно.")
+        note("Тест читает до 64 КБ страницы. При автовыборе сравнивает до шести адресов сайта по три за раз. Удачный адрес запоминается для этой сети. Это не проверка видео или звонков.")
         put(button("К управлению", small = true) { open(0) }, top = 10)
     }
 
     private fun runChecks(pages: Boolean) {
         val relay = LocalVpnService.engine
         if (LocalVpnService.enabled && relay == null) return
+        val strictDns = Build.VERSION.SDK_INT >= 28 && cm.getLinkProperties(cm.activeNetwork)?.privateDnsServerName != null
+        val resolver = if (relay?.adaptive == true && !strictDns && pref.getString("dns_ip", "1.1.1.1") == "1.1.1.1") {
+            java.net.InetSocketAddress(java.net.InetAddress.getByAddress(byteArrayOf(1, 1, 1, 1)), 53)
+        } else null
         checking = true
         checkingPages = pages
         results = emptyList()
@@ -501,46 +515,86 @@ class MainActivity : AppCompatActivity() {
             )
             results = targets.map { (name, host, path) ->
                 async(Dispatchers.IO) {
-                    var phase = "DNS"
-                    val status = try {
-                        val target = java.net.InetSocketAddress(host, 443)
-                        if (target.isUnresolved) throw java.net.UnknownHostException()
-                        ensureActive()
-                        phase = "TCP"
-                        val socket = if (relay != null) relay.connect(target) else java.net.Socket().apply {
-                            try { connect(target, 5000) } catch (e: Exception) { close(); throw e }
-                        }
-                        socket.use {
-                            ensureActive()
-                            phase = "TLS"
-                            val result = checkTls(socket, host, path) { phase = "HTTP" }
-                            val size = if (result.bytes < 1024) "${result.bytes} Б" else "${result.bytes / 1024} КБ"
-                            when {
-                                result.state == DownloadCheck.State.HTTP_ERROR -> "HTTP ${result.status}"
-                                result.state == DownloadCheck.State.INCOMPLETE -> "Обрыв · $size"
-                                path == "/generate_204" -> if (result.status == 204) "Доступен" else "Ответ ${result.status}"
-                                result.bytes == 0 -> "Пустой ответ"
-                                result.state == DownloadCheck.State.SAMPLE -> "64 КБ и более"
-                                result.state == DownloadCheck.State.END_OF_STREAM -> "Получено $size"
-                                else -> "Готово · $size"
+                    val answer = resolver?.let { ProbeDns.query(host, it) }
+                    val records = answer?.records ?: try {
+                        java.net.InetAddress.getAllByName(host).toList().distinct()
+                    } catch (_: java.net.UnknownHostException) { emptyList() }
+                    ensureActive()
+                    val candidates = records.filter(ServiceAddresses::publicV4)
+                    val compare = pages && relay?.adaptive == true && ServiceAddresses.supported(host) &&
+                        candidates.size > 1 && (answer == null || answer.ttlMillis > 0) &&
+                        records.none { it is java.net.Inet4Address && !ServiceAddresses.publicV4(it) }
+                    val status = when {
+                        records.isEmpty() -> "Ошибка DNS"
+                        compare && relay != null -> {
+                            relay.resolved(host, candidates, answer?.ttlMillis ?: 90_000L)
+                            // Cap concurrent requests, and stop after the first successful batch.
+                            var checked = 0
+                            var summary = "Нет ответа"
+                            for (batch in candidates.take(6).chunked(3)) {
+                                ensureActive()
+                                val replies = batch.map { ip ->
+                                    async { ip to probe(relay, host, path, ip, true) }
+                                }.awaitAll()
+                                ensureActive()
+                                checked += replies.size
+                                val good = replies.filter { it.second.complete }
+                                for ((ip, result) in replies) {
+                                    if (!result.complete) relay.measured(host, ip, false)
+                                }
+                                if (good.isNotEmpty()) {
+                                    relay.measured(host, good.first().first, true)
+                                    summary = "Доступно ${good.size} из $checked"
+                                    break
+                                }
+                                summary = replies.first().second.message
                             }
+                            summary
                         }
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: java.net.SocketTimeoutException) {
-                        "$phase · тайм-аут"
-                    } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
-                        "Сертификат"
-                    } catch (e: java.net.UnknownHostException) {
-                        "Ошибка DNS"
-                    } catch (e: Exception) {
-                        "$phase · ошибка"
+                        else -> probe(relay, host, path, records.first(), false).message
                     }
                     name to status
                 }
             }.awaitAll()
             checking = false
             if (shown) paintPage()
+        }
+    }
+
+    private data class Probe(val message: String, val complete: Boolean = false)
+
+    private suspend fun probe(
+        relay: Relay?, host: String, path: String, ip: java.net.InetAddress, exact: Boolean
+    ): Probe {
+        var phase = "TCP"
+        return try {
+            val target = java.net.InetSocketAddress(ip, 443)
+            val socket = if (relay != null) relay.connect(target, exact) else java.net.Socket().apply {
+                try { connect(target, 5000) } catch (e: Exception) { close(); throw e }
+            }
+            socket.use {
+                currentCoroutineContext().ensureActive()
+                phase = "TLS"
+                val result = checkTls(socket, host, path) { phase = "HTTP" }
+                val size = if (result.bytes < 1024) "${result.bytes} Б" else "${result.bytes / 1024} КБ"
+                when {
+                    result.state == DownloadCheck.State.HTTP_ERROR -> Probe("HTTP ${result.status}")
+                    result.state == DownloadCheck.State.INCOMPLETE -> Probe("Обрыв · $size")
+                    path == "/generate_204" -> if (result.status == 204) Probe("Доступен", true) else Probe("Ответ ${result.status}")
+                    result.bytes == 0 -> Probe("Пустой ответ")
+                    result.state == DownloadCheck.State.SAMPLE -> Probe("64 КБ и более", true)
+                    result.state == DownloadCheck.State.END_OF_STREAM -> Probe("Получено $size")
+                    else -> Probe("Готово · $size", true)
+                }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: java.net.SocketTimeoutException) {
+            Probe("$phase · тайм-аут")
+        } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
+            Probe("Сертификат")
+        } catch (e: Exception) {
+            Probe("$phase · ошибка")
         }
     }
 

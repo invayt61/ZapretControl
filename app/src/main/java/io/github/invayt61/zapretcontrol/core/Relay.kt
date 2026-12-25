@@ -13,11 +13,15 @@ import java.util.concurrent.TimeUnit
 
 private val loopback = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 private fun now() = TimeUnit.NANOSECONDS.toMillis(System.nanoTime())
-private enum class Step { METHODS, AUTH, REQUEST, CONNECTING, STREAM, UDP, REFUSED }
+private enum class Step { METHODS, AUTH, REQUEST, WAIT_HELLO, CONNECTING, STREAM, UDP, REFUSED }
 
 /** One non-blocking pump for all connections. SOCKS is private to the bundled TUN adapter. */
 internal class Relay(mode: String, private val blockQuic: Boolean,
                      private val firstResponseMs: Long = 1650,
+                     private val dnsServers: Set<InetAddress> = emptySet(),
+                     private val adapt: Boolean = true,
+                     val telegramPorts: Boolean = false,
+                     private val configureSocket: (Socket) -> Unit = {},
                      private val endpoint: (InetSocketAddress) -> InetSocketAddress = { it }) : Closeable {
     private val selector = Selector.open()
     private val listener = ServerSocketChannel.open()
@@ -26,6 +30,33 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
     // Single selector thread. A transfer on one socket must not scan all idle sockets.
     private val timers = java.util.TreeSet(compareBy<Session> { it.scheduled }.thenBy { it.id })
     @Volatile private var memory = RouteMemory(mode)
+    private val addresses = ServiceAddresses()
+    @Volatile var switched = 0L
+        private set
+    @Volatile var learned = 0L
+        private set
+    @Volatile var dnsAnswers = 0L
+        private set
+    @Volatile var udpResponses = 0L
+        private set
+
+    @Volatile var telegramConnections = 0L
+        private set
+    @Volatile var telegramFallbacks = 0L
+        private set
+    @Volatile var telegramReplies = 0L
+        private set
+
+    val adaptive get() = adapt && memory.automatic
+
+    fun resolved(host: String, records: List<InetAddress>, ttl: Long = 90_000L) {
+        if (adaptive) addresses.replace(host, records, now(), ttl)
+    }
+
+    fun measured(host: String, address: InetAddress, ok: Boolean) {
+        if (adaptive) addresses.observe(host, address, ok, now())
+    }
+
     private val packet = ByteBuffer.allocate(65536)
     private val keyBytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
     val password = keyBytes.joinToString("") { "%02x".format(it) }
@@ -109,7 +140,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                     } catch (e: Exception) {
                         val serverError = key.channel() === session.remote
                         val replaced = serverError && e is java.io.IOException &&
-                            runCatching { session.retryHello() }.getOrDefault(false)
+                            runCatching { session.retryTransport() || session.retryHello() }.getOrDefault(false)
                         if (!replaced) session.finish(serverError)
                     }
                     reschedule(session)
@@ -156,6 +187,12 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
         private lateinit var destination: InetSocketAddress
         private var standaloneHello: ByteArray? = null
         private var secondAttempt = false
+        private var replied = false
+        private var diagnostic = false
+        private var telegram = false
+        private var alternatePort = false
+        private var originName: String? = null
+        private var inbound = 0L
         private var clientFinSent = false
         var done = false
 
@@ -169,6 +206,12 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
         }
 
         fun expire() {
+            if (step == Step.WAIT_HELLO) {
+                openRemote()
+                interests()
+                return
+            }
+            if (retryTransport()) return
             if (step != Step.STREAM || drainUntil <= now()) {
                 finish()
                 return
@@ -187,6 +230,21 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
             interests()
         }
 
+        // A second transport is only considered before a TCP connection exists.
+        // Never translate a website, inspect MTProto messages or duplicate a stream.
+        fun retryTransport(): Boolean {
+            if (!running || done || !telegram || alternatePort || step != Step.CONNECTING ||
+                !adaptive || remote?.isConnected == true) return false
+            remoteKey?.cancel()
+            remote?.close()
+            destination = InetSocketAddress(destination.address, 5222)
+            alternatePort = true
+            telegramFallbacks++
+            openRemote()
+            interests()
+            return true
+        }
+
         private fun responseDeadline() = now() + if (standaloneHello != null) firstResponseMs else 4500
 
         // Only a complete, isolated first handshake is eligible. No re-resolution,
@@ -199,8 +257,20 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
             val table = selectedTable ?: return false
             if (table !== memory) return false
             val previous = route
-            feedback(false)
-            if (table.select(hello.host, now()) == previous) return false
+            val alternate = if (adaptive) addresses.choose(hello.host, destination.address, now(), true) else null
+            if (alternate != null) {
+                // Retry a sibling from the same DNS answer before discarding a working TLS mode.
+                measured(hello.host, destination.address, false)
+                destination = InetSocketAddress(alternate, 443)
+                switched++
+                failures++
+                pending = null
+                standaloneHello = null
+                selectedTable = null
+            } else {
+                feedback(false)
+                if (table.select(hello.host, now()) == previous) return false
+            }
             remoteKey?.cancel()
             remote?.close()
             secondAttempt = true
@@ -215,7 +285,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
             val hello = pending ?: return
             pending = null
             standaloneHello = null
-            selectedTable?.observe(hello.host, route, ok, now())
+            if (!diagnostic) selectedTable?.observe(hello.host, route, ok, now())
             selectedTable = null
             if (ok) {
                 answers++
@@ -226,6 +296,14 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
 
         private fun sample(start: Int) {
             if (down.position() == start) return
+            if (telegram && inbound == 0L) telegramReplies++
+            inbound += down.position() - start
+            val name = originName
+            if (name != null && inbound >= 80 * 1024 && count == prefix.size && prefix.byte(5) == 2) {
+                measured(name, destination.address, true)
+                learned++
+                originName = null
+            }
             standaloneHello = null
             if (inspect) {
                 inspect = false
@@ -237,6 +315,30 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
             count += n
             if (count == prefix.size) feedback(prefix.byte(0) == 22 && prefix.byte(1) == 3 &&
                 prefix.u16(3) > 0 && prefix.byte(5) == 2)
+        }
+
+        // Only wait for a name when the requested address is from a supported DNS group.
+        // On a shared CDN, the address alone never authorizes switching to a sibling.
+        private fun waitForName() {
+            val n = up.position()
+            val expected = Hello.expected(up.array(), n)
+            if (expected == 0 || expected > n) return
+            if (telegramPorts && adaptive && TelegramTransport.matches(destination) && expected < 0) {
+                if (n < 64) return
+                if (TelegramTransport.binaryStream(up.array())) {
+                    telegram = true
+                    telegramConnections++
+                }
+            }
+            val hello = Hello.parse(up.array(), n)
+            if (hello != null && adaptive) {
+                val ip = addresses.choose(hello.host, destination.address, now(), false)
+                if (ip != null && ip != destination.address) {
+                    destination = InetSocketAddress(ip, 443)
+                    switched++
+                }
+            }
+            openRemote()
         }
 
         private fun inspectFirst() {
@@ -252,8 +354,9 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
             val hello = Hello.parse(up.array(), n) ?: return
             val table = memory
             selectedTable = table
-            route = table.select(hello.host, now())
-            if (table.automatic && !secondAttempt && !clientEof && hello.standalone) {
+            if (!diagnostic && adaptive && ServiceAddresses.supported(hello.host)) originName = hello.host
+            route = if (diagnostic && table.automatic) Route.RECORDS else table.select(hello.host, now())
+            if (!diagnostic && table.automatic && !secondAttempt && !clientEof && hello.standalone) {
                 standaloneHello = up.array().copyOf(hello.end)
             }
             if (route.reframe) {
@@ -281,16 +384,21 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
             remote = out
             remoteKey = register(out, OP_CONNECT)
             out.socket().tcpNoDelay = true
-            inspect = destination.port == 443
+            inspect = !telegram && destination.port == 443
             step = Step.CONNECTING
-            deadline = now() + if (secondAttempt) 3500 else 10000
+            deadline = now() + when {
+                telegram && !alternatePort -> 2000L
+                secondAttempt || alternatePort -> 3500L
+                else -> 10000L
+            }
+            if (adaptive && inspect) configureSocket(out.socket())
             if (out.connect(endpoint(destination))) connected()
         }
 
         private fun connected() {
             step = Step.STREAM
             deadline = Long.MAX_VALUE
-            if (!secondAttempt) reply(0)
+            if (!replied) { reply(0); replied = true }
             if (inspect) inspectFirst()
         }
 
@@ -310,7 +418,8 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                 Step.AUTH -> {
                     if (n < 5) return
                     require(b.byte(0) == 1 && b.byte(1) == 2 && b.byte(2) == 122 &&
-                        b.byte(3) == 99 && b.byte(4) == password.length)
+                        (b.byte(3) == 99 || b.byte(3) == 116) && b.byte(4) == password.length)
+                    diagnostic = b.byte(3) == 116
                     val end = 5 + password.length
                     if (n < end) return
                     val valid = MessageDigest.isEqual(password.toByteArray(), b.copyOfRange(5, end))
@@ -331,7 +440,14 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                         1 -> {
                             if (!allowed(target)) return reply(2)
                             destination = target
-                            openRemote()
+                            if (!diagnostic && adaptive && target.port == 443 &&
+                                (addresses.hasChoice(dest, now()) || telegramPorts && TelegramTransport.matches(target))) {
+                                step = Step.WAIT_HELLO
+                                deadline = now() + 300
+                                reply(0)
+                                replied = true
+                                waitForName()
+                            } else openRemote()
                         }
                         3 -> {
                             val bridge = UdpBridge()
@@ -368,7 +484,8 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                     if (len < 0 && step != Step.STREAM) return finish()
                     if (step == Step.UDP) return finish()
                     if (len < 0) clientEof = true
-                    if (step != Step.STREAM) negotiate()
+                    if (step == Step.WAIT_HELLO) waitForName()
+                    else if (step != Step.STREAM) negotiate()
                     else if (inspect) inspectFirst()
                 }
             } else {
@@ -431,6 +548,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
         private inner class UdpBridge {
             val local = DatagramChannel.open()
             private var internet: DatagramChannel? = null
+            private val dns = DnsObserver(addresses)
             private var peer: InetSocketAddress? = null
             private val sent = object : LinkedHashMap<InetSocketAddress, Long>(16, .75f, true) {
                 override fun removeEldestEntry(eldest: MutableMap.MutableEntry<InetSocketAddress, Long>?) = size > 64
@@ -466,11 +584,19 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                     if (!allowed(dest) || (blockQuic && dest.port == 443)) return
                     peer = addr
                     packet.position(6 + n)
+                    if (adaptive && dest.port == 53 && dest.address in dnsServers) {
+                        dns.observe(dest, b, packet.position(), packet.limit(), false, now())
+                    }
                     val target = endpoint(dest)
                     if ((internet?.send(packet, target) ?: 0) > 0) sent[target] = now()
                 } else {
                     val receiver = peer ?: return
                     if (now() - (sent[addr] ?: return) > 120_000L) return
+                    if (adaptive && addr.port == 53 && addr.address in dnsServers) {
+                        dns.observe(addr, packet.array(), 22, packet.limit(), true, now())
+                        dnsAnswers++
+                    }
+                    if (addr.port == 443) udpResponses++
                     val bytes = addr.address.address
                     val start = 22 - bytes.size - 6
                     packet.position(start)
@@ -485,7 +611,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
     }
 
     /** Used by the explicit in-app diagnostic, with the same authentication as the TUN. */
-    fun connect(target: InetSocketAddress): Socket {
+    fun connect(target: InetSocketAddress, probeAddress: Boolean = false): Socket {
         val socket = Socket()
         try {
             socket.soTimeout = 5000
@@ -494,7 +620,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
             val output = java.io.DataOutputStream(socket.getOutputStream())
             output.write(byteArrayOf(5, 1, 2))
             check(input.readUnsignedShort() == 0x0502)
-            output.write(byteArrayOf(1, 2, 122, 99, password.length.toByte()))
+            output.write(byteArrayOf(1, 2, 122, if (probeAddress) 116 else 99, password.length.toByte()))
             output.writeBytes(password)
             check(input.readUnsignedShort() == 0x0100)
             val bytes = target.address.address

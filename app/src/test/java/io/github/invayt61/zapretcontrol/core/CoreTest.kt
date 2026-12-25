@@ -417,4 +417,85 @@ class CoreTest {
         assertEquals(-1, client.getInputStream().read())
         assertEquals(0L, relay.retries)
     }
+
+    @Test(timeout = 7000) fun selectedAddressRequiresExactTlsNameAndPreservesWirePayload() {
+        val a = InetAddress.getByAddress(byteArrayOf(11,2,3,4))
+        val b = InetAddress.getByAddress(byteArrayOf(11,2,3,5))
+        val destinations = java.util.concurrent.LinkedBlockingQueue<InetAddress>()
+        ServerSocket(0, 8, local).use { server ->
+            server.soTimeout = 1500
+            val relay = Relay("auto", false) {
+                destinations.offer(it.address)
+                InetSocketAddress(local, server.localPort)
+            }
+            val pump = thread(isDaemon = true) { relay.run() }
+            try {
+                relay.resolved("discord.com", listOf(a,b))
+                relay.measured("discord.com", b, true)
+                fun send(host: String, expected: InetAddress, exact: Boolean = false) {
+                    relay.connect(InetSocketAddress(a,443), exact).use { client ->
+                        val data = hello(host)
+                        client.getOutputStream().write(data)
+                        server.accept().use { out ->
+                            out.soTimeout = 1500
+                            assertEquals(expected, destinations.poll())
+                            assertArrayEquals(Hello.parse(data, data.size)!!.format(data, data.size, Route.RECORDS),
+                                out.receiveBytes(data.size + 10))
+                            out.getOutputStream().write(answer)
+                            assertArrayEquals(answer, client.receiveBytes(answer.size))
+                        }
+                    }
+                }
+                send("discord.com",b)
+                send("other.example",a)
+                send("discord.com",a,true)
+                relay.changeMode("records")
+                send("discord.com",a)
+                assertEquals(1L, relay.switched)
+            } finally { relay.close(); pump.join(2000) }
+        }
+    }
+
+    @Test fun telegramPortRuleExcludesWebsitesAndOtherTraffic() {
+        val dc = InetAddress.getByName("149.154.167.51")
+        assertTrue(TelegramTransport.matches(InetSocketAddress(dc, 443)))
+        assertFalse(TelegramTransport.matches(InetSocketAddress(dc, 80)))
+        assertFalse(TelegramTransport.matches(InetSocketAddress(dc, 5222)))
+        assertFalse(TelegramTransport.matches(InetSocketAddress(InetAddress.getByName("149.154.167.99"), 443)))
+        assertFalse(TelegramTransport.binaryStream("GET / HTTP/1.1".toByteArray().copyOf(100)))
+        assertFalse(TelegramTransport.binaryStream(hello("telegram.org").copyOf(120)))
+        assertFalse(TelegramTransport.binaryStream(ByteArray(63)))
+    }
+
+    @Test(timeout = 9000) fun telegramRetriesOnlyUnconnectedSocketAndNeverReplaysTheStream() {
+        val dc = InetAddress.getByName("149.154.167.51")
+        val ports = java.util.concurrent.LinkedBlockingQueue<Int>()
+        ServerSocket(0, 4, local).use { server ->
+            server.soTimeout = 4500
+            val unused = ServerSocket(0, 1, local).use { it.localPort }
+            val relay = Relay("auto", false, telegramPorts = true) { dest ->
+                check(dest.address == dc)
+                ports.offer(dest.port)
+                InetSocketAddress(local, if (dest.port == 443) unused else server.localPort)
+            }
+            val pump = thread(isDaemon = true) { relay.run() }
+            try {
+                relay.connect(InetSocketAddress(dc, 443)).use { client ->
+                    val payload = ByteArray(96) { it.toByte() }
+                    client.getOutputStream().write(payload)
+                    server.accept().use { out ->
+                        out.soTimeout = 1800
+                        assertArrayEquals(payload, out.receiveBytes(payload.size))
+                        out.getOutputStream().write(73)
+                        assertEquals(73, client.getInputStream().read())
+                    }
+                    assertEquals(-1, client.getInputStream().read())
+                    assertEquals(listOf(443, 5222), ports.toList())
+                    assertEquals(1L, relay.telegramConnections)
+                    assertEquals(1L, relay.telegramFallbacks)
+                    assertEquals(1L, relay.telegramReplies)
+                }
+            } finally { relay.close(); pump.join(2000) }
+        }
+    }
 }
