@@ -53,6 +53,7 @@ class MainActivity : AppCompatActivity() {
     private var type: String? = null
     private fun otherVpn() = cm.getNetworkCapabilities(cm.activeNetwork)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
     private var checking = false
+    private var checkingPages = false
     private var results = emptyList<Pair<String, String>>()
     private var testJob: Job? = null
     private var selectedNetwork = NetworkPlan.WIFI
@@ -285,7 +286,7 @@ class MainActivity : AppCompatActivity() {
                 -1 -> "Выбери значок на рабочем столе."
                 1 -> "Настройки Wi-Fi и SIM сохраняются отдельно."
                 2 -> "В фоне нет периодических проверок сайтов."
-                3 -> "Тест проверяет HTTPS. Видео и звонки проверь отдельно."
+                3 -> "Тесты запускаются только по кнопке."
                 4 -> "Статистика хранится только до смены сети."
                 else -> "Zapret Control  " + BuildConfig.VERSION_NAME
             }
@@ -355,7 +356,7 @@ class MainActivity : AppCompatActivity() {
             }
         })
         val selected = NetworkPlan.policy(pref, selectedNetwork)
-        val choices = listOf(NetworkPlan.AUTO, "records", "name", "plain")
+        val choices = listOf(NetworkPlan.AUTO, "records", "tcp", "name", "plain")
         put(label("Стратегия сети", 17, true), top = 16)
         choices.forEach { id ->
             val active = selected == id
@@ -364,7 +365,10 @@ class MainActivity : AppCompatActivity() {
                 action {
                     if (id == selected) return@action
                     pref.edit().putString(NetworkPlan.policyKey(selectedNetwork),id).apply()
-                    if (type == selectedNetwork) restartIfOn()
+                    if (LocalVpnService.activeType == selectedNetwork) {
+                        LocalVpnService.engine?.changeMode(id)
+                        clearChecks()
+                    }
                     paintPage()
                 }
             }
@@ -372,7 +376,8 @@ class MainActivity : AppCompatActivity() {
         }
         rule()
         note(when (selected) {
-            NetworkPlan.AUTO -> "При отсутствии ответа следующее подключение к этому сайту попробует другой вариант. Память сбрасывается при смене сети."
+            NetworkPlan.AUTO -> "Если сервер молчит, ядро может один раз повторить начало TLS другим способом. Запросы приложений не дублируются. Смена сети очищает память."
+            "tcp" -> "Отправлять первое сообщение тремя частями без изменения записей TLS."
             "plain" -> "Передавать данные без изменения границ записей TLS. Настройки DNS и QUIC по-прежнему действуют."
             else -> "Использовать выбранное разбиение первого сообщения TLS на порту 443. Для остальных протоколов оно не применяется."
         })
@@ -432,6 +437,7 @@ class MainActivity : AppCompatActivity() {
             note("С изменёнными границами записей — " + relay.framed)
             note("Ответов ServerHello — " + relay.answers)
             note("Нет ответа или ошибка — " + relay.failures)
+            note("Резервных попыток — " + relay.retries + ", из них с ответом — " + relay.recovered)
             note("Ответ сервера означает начало обмена. Доступность страницы проверяется отдельно.")
             put(button("Обновить", small = true) { paintPage() }, top = 12)
         } else note("Статистика появится после включения VPN.")
@@ -449,6 +455,9 @@ class MainActivity : AppCompatActivity() {
         val local = LocalVpnService.enabled
         note(if (local) "Проверка через локальный прокси по HTTPS. Полный путь через системный VPN проверяется из других приложений."
             else "Прямая проверка по HTTPS без локального прокси.")
+        if (checking || results.isNotEmpty()) {
+            put(label(if (checkingPages) "Страницы" else "Связь с сервисами", 17, true), top = 14)
+        }
         results.forEach { (name,status) ->
             rule()
             put(row().apply {
@@ -457,23 +466,36 @@ class MainActivity : AppCompatActivity() {
             }, top = 10)
         }
         val allowed = !checking && type != null && !LocalVpnService.connecting && (!local || LocalVpnService.engine != null)
-        put(button(if (checking) "Проверяю…" else "Проверить связь", true) { runChecks() }.apply {
-            isEnabled = allowed
-            alpha = if (allowed) 1f else .52f
-        }, top = 17)
+        fun checkButton(pages: Boolean, title: String) {
+            val running = checking && checkingPages == pages
+            put(button(if (running) "Проверяю…" else title, !pages) { runChecks(pages) }.apply {
+                isEnabled = allowed
+                alpha = if (allowed) 1f else .52f
+            }, top = if (pages) 8 else 17)
+        }
+        checkButton(false, "Проверить связь")
+        checkButton(true, "Проверить загрузку")
+        note("Для загрузки читаем до 64 КБ каждой страницы. «64 КБ и более» означает, что начало страницы загружено. Видео и звонки проверяются отдельно.")
         put(button("К управлению", small = true) { open(0) }, top = 10)
     }
 
-    private fun runChecks() {
+    private fun runChecks(pages: Boolean) {
         val relay = LocalVpnService.engine
         if (LocalVpnService.enabled && relay == null) return
         checking = true
+        checkingPages = pages
         results = emptyList()
         paintPage()
         testJob = lifecycleScope.launch {
-            val targets = listOf(
+            val targets = if (pages) listOf(
+                Triple("YouTube","www.youtube.com","/"),
+                Triple("Discord","discord.com","/"),
+                Triple("Telegram","web.telegram.org","/"),
+                Triple("Google","www.google.com","/")
+            ) else listOf(
                 Triple("YouTube","www.youtube.com","/generate_204"),
-                Triple("Discord","discord.com","/api/v10/gateway"),
+                Triple("YouTube API","youtubei.googleapis.com","/generate_204"),
+                Triple("Discord API","discord.com","/api/v10/gateway"),
                 Triple("Telegram","telegram.org","/"),
                 Triple("Google","www.google.com","/generate_204")
             )
@@ -483,20 +505,28 @@ class MainActivity : AppCompatActivity() {
                     val status = try {
                         val target = java.net.InetSocketAddress(host, 443)
                         if (target.isUnresolved) throw java.net.UnknownHostException()
+                        ensureActive()
                         phase = "TCP"
                         val socket = if (relay != null) relay.connect(target) else java.net.Socket().apply {
                             try { connect(target, 5000) } catch (e: Exception) { close(); throw e }
                         }
                         socket.use {
+                            ensureActive()
                             phase = "TLS"
-                            val code = checkTls(socket, host, path) { phase = "HTTP" }
+                            val result = checkTls(socket, host, path) { phase = "HTTP" }
+                            val size = if (result.bytes < 1024) "${result.bytes} Б" else "${result.bytes / 1024} КБ"
                             when {
-                                code == null -> "Нет статуса"
-                                path == "/generate_204" && code == 204 -> "Доступен"
-                                path != "/generate_204" && code in 200..399 -> "HTTP $code"
-                                else -> "Ответ $code"
+                                result.state == DownloadCheck.State.HTTP_ERROR -> "HTTP ${result.status}"
+                                result.state == DownloadCheck.State.INCOMPLETE -> "Обрыв · $size"
+                                path == "/generate_204" -> if (result.status == 204) "Доступен" else "Ответ ${result.status}"
+                                result.bytes == 0 -> "Пустой ответ"
+                                result.state == DownloadCheck.State.SAMPLE -> "64 КБ и более"
+                                result.state == DownloadCheck.State.END_OF_STREAM -> "Получено $size"
+                                else -> "Готово · $size"
                             }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: java.net.SocketTimeoutException) {
                         "$phase · тайм-аут"
                     } catch (e: javax.net.ssl.SSLPeerUnverifiedException) {
@@ -514,16 +544,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun checkTls(socket: java.net.Socket, host: String, path: String, connected: () -> Unit): Int? {
+    private fun checkTls(socket: java.net.Socket, host: String, path: String, connected: () -> Unit): DownloadCheck.Result {
         val factory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
         return (factory.createSocket(socket, host, 443, true) as javax.net.ssl.SSLSocket).use { tls ->
-            tls.soTimeout = 5000
+            tls.soTimeout = 7000
             tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
             tls.startHandshake()
             connected()
+            tls.soTimeout = 4500
             val request = "GET $path HTTP/1.1\r\nHost: $host\r\nConnection: close\r\n\r\n"
             tls.outputStream.write(request.toByteArray(Charsets.US_ASCII))
-            tls.inputStream.bufferedReader().readLine()?.split(' ')?.getOrNull(1)?.toIntOrNull()
+            DownloadCheck(tls.inputStream).read()
         }
     }
 

@@ -1,7 +1,7 @@
 package io.github.invayt61.zapretcontrol.core
 
 /** A complete, single-record ClientHello. All offsets refer to the original wire image. */
-internal data class Hello(val end: Int, val hostStart: Int, val host: String) {
+internal data class Hello(val end: Int, val hostStart: Int, val host: String, val standalone: Boolean) {
     companion object {
         const val MAX_RECORD = 16384 + 5
 
@@ -31,30 +31,38 @@ internal data class Hello(val end: Int, val hostStart: Int, val host: String) {
             pos += 1 + b.byte(pos)
             if (pos + 2 > end || pos + 2 + b.u16(pos) != end) return null
             pos += 2
-            var hello: Hello? = null
+            var nameStart = 0
+            var host: String? = null
+            var standalone = end == size
             while (pos + 4 <= end) {
                 val kind = b.u16(pos)
                 val len = b.u16(pos + 2)
                 pos += 4
                 if (pos + len > end) return null
+                // Never repeat a PSK, early-data or session-ticket offer. This
+                // check applies even to extensions located after server_name.
+                if (kind == 41 || kind == 42 || (kind == 35 && len != 0)) standalone = false
                 if (kind == 0) {
-                    if (hello != null || len < 6 || b.u16(pos) != len - 2 ||
+                    if (host != null || len < 6 || b.u16(pos) != len - 2 ||
                         b.byte(pos + 2) != 0 || b.u16(pos + 3) != len - 5 || len > 258) return null
                     val name = String(b, pos + 5, len - 5, Charsets.US_ASCII)
                     if (!name.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '.' || it == '-' }) return null
-                    hello = Hello(end, pos + 5, name.lowercase())
+                    host = name.lowercase()
+                    nameStart = pos + 5
                 }
                 pos += len
             }
-            return hello.takeIf { pos == end }
+            if (pos != end || host == null) return null
+            return Hello(end, nameStart, host, standalone)
         }
     }
 
     /** Only record boundaries change. The handshake and any following records stay byte-for-byte intact. */
     fun format(input: ByteArray, size: Int, route: Route): ByteArray {
-        if (route == Route.PLAIN) return input.copyOf(size)
+        if (!route.reframe) return input.copyOf(size)
         val boundaries = when (route) {
-            Route.RECORDS -> intArrayOf(6, hostStart + 1, end)
+            Route.RECORDS -> if (hostStart + 1 < end) intArrayOf(6, hostStart + 1, end)
+                else intArrayOf(6, hostStart, end)
             Route.NAME -> intArrayOf(hostStart + host.length / 2, end)
             else -> error("Plain data needs no framing")
         }
@@ -78,7 +86,24 @@ internal data class Hello(val end: Int, val hostStart: Int, val host: String) {
 internal fun ByteArray.byte(i: Int) = this[i].toInt() and 255
 internal fun ByteArray.u16(i: Int) = (byte(i) shl 8) or byte(i + 1)
 
-internal enum class Route(val id: String) { RECORDS("records"), NAME("name"), PLAIN("plain") }
+internal enum class Route(val id: String, val reframe: Boolean = false) {
+    RECORDS("records", true), TCP("tcp"), NAME("name", true), PLAIN("plain");
+
+    fun firstWrite(hello: Hello) = when (this) {
+        RECORDS, TCP -> 1
+        NAME -> hello.hostStart + hello.host.length / 2
+        PLAIN -> 0
+    }
+
+    fun secondWrite(hello: Hello) = if (this == TCP) hello.hostStart + hello.host.length / 2 - 1 else 0
+
+    fun next() = when (this) {
+        RECORDS -> TCP
+        TCP -> NAME
+        NAME -> PLAIN
+        PLAIN -> RECORDS
+    }
+}
 
 /** Only lives for one physical network. No history, IPs or names on disk. */
 internal class RouteMemory(private val mode: String) {
@@ -87,17 +112,14 @@ internal class RouteMemory(private val mode: String) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Choice>?) = size > 256
     }
     private val fixed = Route.values().find { it.id == mode }
+    val automatic = fixed == null
 
     fun select(host: String, now: Long): Route =
         fixed ?: cache[host]?.takeIf { it.expiry > now }?.route ?: Route.RECORDS
 
     fun observe(host: String, attempted: Route, serverHello: Boolean, now: Long) {
         if (fixed != null || attempted != select(host, now)) return
-        val next = if (serverHello) attempted else when (attempted) {
-            Route.RECORDS -> Route.NAME
-            Route.NAME -> Route.PLAIN
-            Route.PLAIN -> Route.RECORDS
-        }
+        val next = if (serverHello) attempted else attempted.next()
         cache[host] = Choice(next, now + if (serverHello) 30 * 60_000L else 60_000L)
     }
 }

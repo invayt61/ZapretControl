@@ -31,6 +31,7 @@ object NetworkPlan {
     fun name(id: String?) = when (id) {
         "records" -> "Три записи TLS"
         "name" -> "Две записи TLS"
+        "tcp" -> "Разделение TCP"
         "plain" -> "Без изменений"
         else -> "Автоподбор для сайтов"
     }

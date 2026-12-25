@@ -74,12 +74,12 @@ class CoreTest {
         val wifi = RouteMemory("auto")
         val mobile = RouteMemory("auto")
         wifi.observe("a", Route.RECORDS, false, 1)
-        assertEquals(Route.NAME, wifi.select("a", 100))
+        assertEquals(Route.TCP, wifi.select("a", 100))
         assertEquals(Route.RECORDS, mobile.select("a", 100))
         assertEquals(Route.RECORDS, wifi.select("b", 100))
-        wifi.observe("a", Route.NAME, true, 200)
+        wifi.observe("a", Route.TCP, true, 200)
         wifi.observe("a", Route.RECORDS, false, 300)
-        assertEquals(Route.NAME, wifi.select("a", 90_000))
+        assertEquals(Route.TCP, wifi.select("a", 90_000))
         assertEquals(Route.RECORDS, wifi.select("a", 1_900_000))
     }
 
@@ -93,15 +93,15 @@ class CoreTest {
         val m = RouteMemory("auto")
         repeat(257) { m.observe("test$it", Route.RECORDS, false, 1) }
         assertEquals(Route.RECORDS, m.select("test0", 10))
-        assertEquals(Route.NAME, m.select("test1", 10))
+        assertEquals(Route.TCP, m.select("test1", 10))
         assertEquals(Route.RECORDS, m.select("test1", 60_001))
     }
 
     private val local = InetAddress.getByAddress(byteArrayOf(127, 0, 0, 1))
 
-    private fun withRelay(target: InetSocketAddress? = null, block: (Relay) -> Unit) {
+    private fun withRelay(target: InetSocketAddress? = null, mode: String = "auto", waitMs: Long = 1650, block: (Relay) -> Unit) {
         // Tests stay on loopback. The target substitution happens after normal address validation.
-        val relay = Relay("auto", true) { target ?: it }
+        val relay = Relay(mode, true, waitMs) { target ?: it }
         val pump = thread(isDaemon = true) { relay.run() }
         try {
             block(relay)
@@ -231,5 +231,190 @@ class CoreTest {
                 }
             }
         }
+    }
+
+    private fun Socket.receiveBytes(n: Int) = ByteArray(n).also { DataInputStream(getInputStream()).readFully(it) }
+
+    private fun testHandshake(mode: String = "auto", test: (Relay, ServerSocket, Socket, Socket) -> Unit) {
+        ServerSocket(0, 3, local).use { server ->
+            server.soTimeout = 2000
+            withRelay(InetSocketAddress(local, server.localPort), mode, 300) { relay ->
+                relay.connect(InetSocketAddress(fake, 443)).use { client ->
+                    server.accept().use { remote ->
+                        remote.soTimeout = 2000
+                        test(relay, server, client, remote)
+                    }
+                }
+            }
+        }
+    }
+
+    private val answer = byteArrayOf(22, 3, 3, 0, 20, 2)
+
+    @Test(timeout = 5000) fun noResponseRetriesOnlyHelloAndKeepsClientSocket() = testHandshake { relay, server, client, first ->
+        val b = hello()
+        client.getOutputStream().write(b)
+        first.receiveBytes(b.size + 10)
+        server.accept().use { other ->
+            other.soTimeout = 2000
+            assertArrayEquals(b, other.receiveBytes(b.size))
+            other.getOutputStream().write(answer)
+            assertArrayEquals(answer, client.receiveBytes(answer.size))
+            assertEquals(1L, relay.retries)
+            assertEquals(1L, relay.recovered)
+            assertEquals(1L, relay.failures)
+            val payload = Random(23).nextBytes(65536)
+            client.getOutputStream().write(payload)
+            assertArrayEquals(payload, other.receiveBytes(payload.size))
+            assertEquals(-1, first.getInputStream().read())
+        }
+    }
+
+    @Test(timeout = 5000) fun eofDoesNotRetryMoreThanOnce() = testHandshake { relay, server, client, first ->
+        val b = hello()
+        client.getOutputStream().write(b)
+        first.receiveBytes(b.size + 10)
+        first.shutdownOutput()
+        server.accept().use { other ->
+            other.soTimeout = 2000
+            assertArrayEquals(b, other.receiveBytes(b.size))
+            other.shutdownOutput()
+            assertEquals(-1, client.getInputStream().read())
+            assertEquals(1L, relay.retries)
+            assertEquals(0L, relay.recovered)
+        }
+    }
+
+    @Test(timeout = 5000) fun neverResendsTrailingTraffic() = testHandshake { relay, _, client, remote ->
+        val b = hello(tail = byteArrayOf(23, 3, 3, 0, 3, 1, 2, 3))
+        client.getOutputStream().write(b)
+        remote.receiveBytes(b.size + 10)
+        remote.shutdownOutput()
+        assertEquals(-1, client.getInputStream().read())
+        assertEquals(0L, relay.retries)
+    }
+
+    @Test(timeout = 5000) fun anyLaterClientBytesDisableRetry() = testHandshake { relay, _, client, remote ->
+        val b = hello()
+        client.getOutputStream().write(b)
+        remote.receiveBytes(b.size + 10)
+        client.getOutputStream().write(17)
+        assertEquals(17, remote.getInputStream().read())
+        remote.shutdownOutput()
+        assertEquals(-1, client.getInputStream().read())
+        assertEquals(0L, relay.retries)
+    }
+
+    @Test(timeout = 5000) fun firstServerByteCommitsToOriginalConnection() = testHandshake { relay, _, client, remote ->
+        val b = hello()
+        client.getOutputStream().write(b)
+        remote.receiveBytes(b.size + 10)
+        remote.getOutputStream().write(22)
+        assertEquals(22, client.getInputStream().read())
+        remote.shutdownOutput()
+        assertEquals(-1, client.getInputStream().read())
+        assertEquals(0L, relay.retries)
+    }
+
+    @Test(timeout = 5000) fun manualRouteNeverRetries() = testHandshake("tcp") { relay, _, client, remote ->
+        val b = hello()
+        client.getOutputStream().write(b)
+        assertArrayEquals(b, remote.receiveBytes(b.size))
+        remote.shutdownOutput()
+        assertEquals(-1, client.getInputStream().read())
+        assertEquals(0L, relay.retries)
+    }
+
+    @Test(timeout = 5000) fun finFromOneSideDoesNotTruncateOtherDirection() = testHandshake { _, _, client, remote ->
+        remote.getOutputStream().write(42)
+        remote.shutdownOutput()
+        assertEquals(42, client.getInputStream().read())
+        assertEquals(-1, client.getInputStream().read())
+        val data = Random(12).nextBytes(98304)
+        client.getOutputStream().write(data)
+        client.shutdownOutput()
+        assertArrayEquals(data, remote.receiveBytes(data.size))
+        assertEquals(-1, remote.getInputStream().read())
+    }
+
+    @Test fun resumptionAndEarlyDataAreExcludedEvenAfterSni() {
+        for (kind in listOf(35, 41, 42)) {
+            val src = hello()
+            val b = src + byteArrayOf(0, kind.toByte(), 0, 1, 0)
+            for (offset in listOf(3, 7, 50)) ByteBuffer.wrap(b).putShort(offset, (src.u16(offset) + 5).toShort())
+            assertFalse(Hello.parse(b, b.size)!!.standalone)
+        }
+    }
+
+    @Test fun oneCharacterNameCannotProduceEmptyRecord() {
+        val b = hello("a")
+        val wire = Hello.parse(b, b.size)!!.format(b, b.size, Route.RECORDS)
+        var offset = 0
+        while (offset < wire.size) {
+            val n = wire.u16(offset + 3)
+            assertTrue(n > 0)
+            offset += n + 5
+        }
+        assertEquals(wire.size, offset)
+    }
+
+    @Test(timeout = 7000) fun switchingModeKeepsOpenStreamAndForgetsStaleFeedback() =
+        testHandshake { relay, server, client, first ->
+            val b = hello()
+            client.getOutputStream().write(b)
+            first.receiveBytes(b.size + 10)
+            relay.changeMode("plain")
+            first.getOutputStream().write(answer)
+            assertArrayEquals(answer, client.receiveBytes(answer.size))
+            relay.connect(InetSocketAddress(fake, 443)).use { next ->
+                server.accept().use { remote ->
+                    remote.soTimeout = 2000
+                    next.getOutputStream().write(b)
+                    assertArrayEquals(b, remote.receiveBytes(b.size))
+                }
+            }
+            client.getOutputStream().write(91)
+            assertEquals(91, first.getInputStream().read())
+            assertEquals(0L, relay.retries)
+        }
+
+    @Test(timeout = 7000) fun incompleteFirstRecordDoesNotBlockOtherStreams() {
+        ServerSocket(0, 16, local).use { server ->
+            server.soTimeout = 2000
+            withRelay(InetSocketAddress(local, server.localPort)) { relay ->
+                val clients = mutableListOf<Socket>()
+                val remotes = mutableListOf<Socket>()
+                try {
+                    repeat(10) {
+                        clients += relay.connect(InetSocketAddress(fake, 443))
+                        remotes += server.accept().apply { soTimeout = 2000 }
+                    }
+                    val b = hello().copyOf(10)
+                    clients.forEach { it.getOutputStream().write(b) }
+                    relay.connect(InetSocketAddress(fake, 80)).use { http ->
+                        server.accept().use { peer ->
+                            peer.soTimeout = 1500
+                            http.getOutputStream().write(65)
+                            assertEquals(65, peer.getInputStream().read())
+                        }
+                    }
+                    remotes.forEach { assertArrayEquals(b, it.receiveBytes(b.size)) }
+                    assertEquals(0L, relay.retries)
+                } finally {
+                    (clients + remotes).forEach { it.close() }
+                }
+            }
+        }
+    }
+
+    @Test(timeout = 5000) fun noRetryAfterClientFin() = testHandshake { relay, _, client, remote ->
+        val b = hello()
+        client.getOutputStream().write(b)
+        client.shutdownOutput()
+        remote.receiveBytes(b.size + 10)
+        assertEquals(-1, remote.getInputStream().read())
+        remote.shutdownOutput()
+        assertEquals(-1, client.getInputStream().read())
+        assertEquals(0L, relay.retries)
     }
 }

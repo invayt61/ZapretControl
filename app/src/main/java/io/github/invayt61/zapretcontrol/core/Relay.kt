@@ -17,11 +17,15 @@ private enum class Step { METHODS, AUTH, REQUEST, CONNECTING, STREAM, UDP, REFUS
 
 /** One non-blocking pump for all connections. SOCKS is private to the bundled TUN adapter. */
 internal class Relay(mode: String, private val blockQuic: Boolean,
+                     private val firstResponseMs: Long = 1650,
                      private val endpoint: (InetSocketAddress) -> InetSocketAddress = { it }) : Closeable {
     private val selector = Selector.open()
     private val listener = ServerSocketChannel.open()
     private val sessions = mutableSetOf<Session>()
-    private val memory = RouteMemory(mode)
+    private var sequence = 0L
+    // Single selector thread. A transfer on one socket must not scan all idle sockets.
+    private val timers = java.util.TreeSet(compareBy<Session> { it.scheduled }.thenBy { it.id })
+    @Volatile private var memory = RouteMemory(mode)
     private val packet = ByteBuffer.allocate(65536)
     private val keyBytes = ByteArray(24).also { SecureRandom().nextBytes(it) }
     val password = keyBytes.joinToString("") { "%02x".format(it) }
@@ -32,6 +36,11 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
     @Volatile var answers = 0L
         private set
     @Volatile var failures = 0L
+        private set
+
+    @Volatile var retries = 0L
+        private set
+    @Volatile var recovered = 0L
         private set
 
     init {
@@ -51,22 +60,34 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
         selector.wakeup()
     }
 
+    // Publish a fresh table. Only the selector ever reads or mutates its entries.
+    // Established streams stay open and old feedback cannot alter the new choice.
+    fun changeMode(mode: String) {
+        memory = RouteMemory(mode)
+    }
+
+    private fun reschedule(session: Session) {
+        if (session.done) sessions.remove(session)
+        val next = if (session.done) Long.MAX_VALUE else session.nextWakeup
+        if (next == session.scheduled) return
+        if (session.scheduled != Long.MAX_VALUE) timers.remove(session)
+        session.scheduled = next
+        if (next != Long.MAX_VALUE) timers.add(session)
+    }
+
     fun run() {
         try {
             while (running) {
                 val time = now()
-                var nearest = Long.MAX_VALUE
-                val iterator = sessions.iterator()
-                while (iterator.hasNext()) {
-                    val session = iterator.next()
-                    if (session.deadline <= time) {
-                        try { session.expire() } catch (_: Exception) { session.finish() }
-                    }
-                    if (session.done) iterator.remove() else nearest = minOf(nearest, session.deadline)
+                while (timers.isNotEmpty() && timers.first().scheduled <= time) {
+                    val session = timers.pollFirst() ?: break
+                    session.scheduled = Long.MAX_VALUE
+                    try { session.expire() } catch (_: Exception) { session.finish() }
+                    reschedule(session)
                 }
                 if (!running) break
-                if (nearest == Long.MAX_VALUE) selector.select()
-                else selector.select(maxOf(1L, nearest - now()))
+                if (timers.isEmpty()) selector.select()
+                else selector.select(maxOf(1L, timers.first().scheduled - now()))
                 val selected = selector.selectedKeys().iterator()
                 while (selected.hasNext() && running) {
                     val key = selected.next()
@@ -75,22 +96,37 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                     if (key.channel() === listener) {
                         val client = listener.accept() ?: continue
                         if (sessions.size >= 256) client.close()
-                        else try { sessions.add(Session(client)) } catch (_: Exception) { client.close() }
+                        else try {
+                            val session = Session(client)
+                            sessions.add(session)
+                            reschedule(session)
+                        } catch (_: Exception) { client.close() }
                         continue
                     }
                     val session = key.attachment() as Session
-                    try { session.ready(key) } catch (_: Exception) { session.finish(key.channel() === session.remote) }
+                    try {
+                        session.ready(key)
+                    } catch (e: Exception) {
+                        val serverError = key.channel() === session.remote
+                        val replaced = serverError && e is java.io.IOException &&
+                            runCatching { session.retryHello() }.getOrDefault(false)
+                        if (!replaced) session.finish(serverError)
+                    }
+                    reschedule(session)
                 }
             }
         } finally {
             sessions.forEach { it.finish() }
             sessions.clear()
+            timers.clear()
             listener.close()
             selector.close()
         }
     }
 
     private inner class Session(private val client: SocketChannel) {
+        val id = sequence++
+        var scheduled = Long.MAX_VALUE
         private fun register(channel: SelectableChannel, ops: Int): SelectionKey {
             channel.configureBlocking(false)
             return channel.register(selector, ops, this)
@@ -103,16 +139,24 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
         private var step = Step.METHODS
         private var inspect = false
         private var firstWrite = 0
+        private var secondWrite = 0
         private var spacing = false
         private var clientEof = false
         private var serverEof = false
         private var sentFin = false
         private var datagrams: UdpBridge? = null
         private var pending: Hello? = null
+        private var selectedTable: RouteMemory? = null
         private var route = Route.PLAIN
         private val prefix = ByteArray(6)
         private var count = 0
-        var deadline = now() + 5000
+        private var deadline = now() + 5000
+        private var drainUntil = Long.MAX_VALUE
+        val nextWakeup get() = minOf(deadline, drainUntil)
+        private lateinit var destination: InetSocketAddress
+        private var standaloneHello: ByteArray? = null
+        private var secondAttempt = false
+        private var clientFinSent = false
         var done = false
 
         fun finish(serverError: Boolean = false) {
@@ -125,16 +169,17 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
         }
 
         fun expire() {
-            if (step != Step.STREAM) {
+            if (step != Step.STREAM || drainUntil <= now()) {
                 finish()
                 return
             }
             if (spacing) {
                 spacing = false
-                deadline = if (pending == null) Long.MAX_VALUE else now() + 4500
+                deadline = if (pending == null) Long.MAX_VALUE else responseDeadline()
                 interests()
                 return
             }
+            if (retryHello()) return
             // An incomplete or delayed first record is passed through unchanged.
             inspect = false
             feedback(false)
@@ -142,15 +187,50 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
             interests()
         }
 
+        private fun responseDeadline() = now() + if (standaloneHello != null) firstResponseMs else 4500
+
+        // Only a complete, isolated first handshake is eligible. No re-resolution,
+        // new SOCKS response, forwarding of server bytes or resending of requests.
+        fun retryHello(): Boolean {
+            val original = standaloneHello ?: return false
+            if (done || !running || secondAttempt || step != Step.STREAM || count != 0 ||
+                clientEof || serverEof || up.position() != 0 || firstWrite != 0 || spacing) return false
+            val hello = pending ?: return false
+            val table = selectedTable ?: return false
+            if (table !== memory) return false
+            val previous = route
+            feedback(false)
+            if (table.select(hello.host, now()) == previous) return false
+            remoteKey?.cancel()
+            remote?.close()
+            secondAttempt = true
+            retries++
+            up.put(original)
+            openRemote()
+            interests()
+            return true
+        }
+
         private fun feedback(ok: Boolean) {
             val hello = pending ?: return
             pending = null
-            memory.observe(hello.host, route, ok, now())
-            if (ok) answers++ else failures++
+            standaloneHello = null
+            selectedTable?.observe(hello.host, route, ok, now())
+            selectedTable = null
+            if (ok) {
+                answers++
+                if (secondAttempt) recovered++
+            } else failures++
             if (!spacing) deadline = Long.MAX_VALUE
         }
 
         private fun sample(start: Int) {
+            if (down.position() == start) return
+            standaloneHello = null
+            if (inspect) {
+                inspect = false
+                deadline = Long.MAX_VALUE
+            }
             if (pending == null) return
             val n = minOf(prefix.size - count, down.position() - start)
             down.array().copyInto(prefix, count, start, start + n)
@@ -170,23 +250,24 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
             inspect = false
             deadline = Long.MAX_VALUE
             val hello = Hello.parse(up.array(), n) ?: return
-            route = memory.select(hello.host, now())
-            if (route != Route.PLAIN) {
+            val table = memory
+            selectedTable = table
+            route = table.select(hello.host, now())
+            if (table.automatic && !secondAttempt && !clientEof && hello.standalone) {
+                standaloneHello = up.array().copyOf(hello.end)
+            }
+            if (route.reframe) {
                 val payload = hello.format(up.array(), n, route)
                 // Never discard trailing records, including application data sent in the same read.
                 if (payload.size > up.capacity()) return
                 up.clear()
                 up.put(payload)
-                // Send the content type or the first record separately. Do not block other sockets.
-                firstWrite = when (route) {
-                    Route.RECORDS -> 1
-                    Route.NAME -> hello.hostStart + hello.host.length / 2
-                    else -> 0
-                }
                 framed++
             }
+            firstWrite = route.firstWrite(hello)
+            secondWrite = route.secondWrite(hello)
             pending = hello
-            deadline = now() + 4500
+            deadline = responseDeadline()
         }
 
         private fun reply(code: Int, bound: Int = 0) {
@@ -195,10 +276,21 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
             if (code != 0) step = Step.REFUSED
         }
 
+        private fun openRemote() {
+            val out = SocketChannel.open()
+            remote = out
+            remoteKey = register(out, OP_CONNECT)
+            out.socket().tcpNoDelay = true
+            inspect = destination.port == 443
+            step = Step.CONNECTING
+            deadline = now() + if (secondAttempt) 3500 else 10000
+            if (out.connect(endpoint(destination))) connected()
+        }
+
         private fun connected() {
             step = Step.STREAM
             deadline = Long.MAX_VALUE
-            reply(0)
+            if (!secondAttempt) reply(0)
             if (inspect) inspectFirst()
         }
 
@@ -238,14 +330,8 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                     when (cmd) {
                         1 -> {
                             if (!allowed(target)) return reply(2)
-                            val out = SocketChannel.open()
-                            remote = out
-                            remoteKey = register(out, OP_CONNECT)
-                            out.socket().tcpNoDelay = true
-                            inspect = target.port == 443
-                            step = Step.CONNECTING
-                            deadline = now() + 10000
-                            if (out.connect(endpoint(target))) connected()
+                            destination = target
+                            openRemote()
                         }
                         3 -> {
                             val bridge = UdpBridge()
@@ -274,7 +360,11 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                     if (down.position() == 0 && step != Step.STREAM && up.position() != 0) negotiate()
                 }
                 if (key.isReadable) {
+                    // Reserve ten bytes for up to two extra TLS record headers.
+                    if (inspect) up.limit(Hello.MAX_RECORD)
                     val len = client.read(up)
+                    up.limit(up.capacity())
+                    if (len != 0) standaloneHello = null
                     if (len < 0 && step != Step.STREAM) return finish()
                     if (step == Step.UDP) return finish()
                     if (len < 0) clientEof = true
@@ -282,6 +372,7 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                     else if (inspect) inspectFirst()
                 }
             } else {
+                if (key !== remoteKey) return
                 val out = remote ?: return
                 if (key.isConnectable && out.finishConnect()) connected()
                 if (key.isWritable && !spacing) {
@@ -294,6 +385,8 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                         up.limit(size)
                         up.compact()
                         if (firstWrite == 0) {
+                            firstWrite = secondWrite
+                            secondWrite = 0
                             spacing = true
                             deadline = now() + 12
                         }
@@ -302,26 +395,33 @@ internal class Relay(mode: String, private val blockQuic: Boolean,
                 if (key.isReadable) {
                     val prev = down.position()
                     if (out.read(down) < 0) {
+                        if (retryHello()) return
                         serverEof = true
                         feedback(false)
                     } else sample(prev)
                 }
             }
+            if (clientEof || serverEof) drainUntil = now() + 30_000
             interests()
         }
 
         private fun interests() {
             val sending = down.position() != 0
-            if ((serverEof || step == Step.REFUSED) && !sending) return finish()
+            if (step == Step.REFUSED && !sending) return finish()
             var localOps = if (sending) OP_WRITE else 0
             if (step == Step.STREAM) {
-                if (!clientEof && up.hasRemaining() && !serverEof) localOps = localOps or OP_READ
+                if (serverEof && !sending && !clientFinSent) {
+                    client.socket().shutdownOutput()
+                    clientFinSent = true
+                }
+                if (!clientEof && up.hasRemaining()) localOps = localOps or OP_READ
                 var remoteOps = if (down.hasRemaining() && !serverEof) OP_READ else 0
                 if (!inspect && !spacing && up.position() != 0) remoteOps = remoteOps or OP_WRITE
                 if (clientEof && !sentFin && up.position() == 0) {
                     remote?.socket()?.shutdownOutput()
                     sentFin = true
                 }
+                if (sentFin && clientFinSent) return finish()
                 remoteKey?.interestOps(remoteOps)
             } else if (!sending && step != Step.CONNECTING && up.hasRemaining()) localOps = localOps or OP_READ
             localKey.interestOps(localOps)

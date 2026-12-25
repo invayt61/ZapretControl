@@ -53,7 +53,12 @@ class LocalVpnService : LifecycleVpnService() {
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) = schedule()
         override fun onLost(network: Network) = schedule()
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) = schedule()
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            val type = NetworkPlan.typeOf(caps)
+            lifecycleScope.launch(Dispatchers.Main) {
+                if (network != lastNetwork || type != scheduled) schedule()
+            }
+        }
     }
 
     private fun schedule() {
