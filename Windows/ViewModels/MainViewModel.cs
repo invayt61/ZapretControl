@@ -359,8 +359,7 @@ public sealed class MainViewModel : ViewModelBase
     {
         await RunBusy("Запускаем обход…", async () =>
         {
-            ValidateAndSaveSettings();
-            await _zapret.StartAsync(SelectedStrategy!, Settings);
+            await StartStrategyAsync();
             RefreshRunningStatus();
         });
         if (IsRunning) _ = RefreshConnectionsAsync();
@@ -384,8 +383,12 @@ public sealed class MainViewModel : ViewModelBase
 
     private async Task StartAllAsync() => await RunBusy("Запускаем обход и Telegram-прокси…", async () =>
     {
-        ValidateAndSaveSettings();
-        if (!IsRunning) await _zapret.StartAsync(SelectedStrategy!, Settings);
+        if (!IsRunning) await StartStrategyAsync();
+        else
+        {
+            ValidateSettings();
+            _settingsService.Save(Settings);
+        }
         _ = RefreshConnectionsAsync();
         await EnsureTelegramProxyInstalledAsync();
         if (!TelegramProxyIsRunning) await _telegramProxy.StartAsync(Settings);
@@ -434,15 +437,13 @@ public sealed class MainViewModel : ViewModelBase
 
     private async Task RestartAsync() => await RunBusy("Перезапускаем обход…", async () =>
     {
-        ValidateAndSaveSettings();
-        await _zapret.StartAsync(SelectedStrategy!, Settings);
+        await StartStrategyAsync();
         RefreshRunningStatus();
     });
 
     private async Task ApplyStrategyAsync()
     {
         if (SelectedStrategy == null) return;
-        Settings.SelectedStrategy = SelectedStrategy.FileName;
         CurrentPage = 0;
         await StartSelectedAsync();
     }
@@ -451,12 +452,13 @@ public sealed class MainViewModel : ViewModelBase
     {
         var shouldRun = IsRunning || Settings.AutoStart;
         var restartProxy = TelegramProxyIsRunning;
-        ValidateAndSaveSettings();
-        if (shouldRun) await _zapret.StartAsync(SelectedStrategy!, Settings);
+        if (shouldRun) await StartStrategyAsync();
         else
         {
+            var selection = ValidateSettings();
             _strategies.ApplySettings(Settings);
             await _zapret.DeleteServiceAsync();
+            SaveSelection(selection);
         }
         await _telegramProxy.ApplyAutoStartAsync(Settings.TelegramProxyAutoStart);
         if (restartProxy)
@@ -470,7 +472,15 @@ public sealed class MainViewModel : ViewModelBase
         _log.Info("Настройки сохранены.");
     });
 
-    private void ValidateAndSaveSettings()
+    private async Task StartStrategyAsync()
+    {
+        var selection = ValidateSettings();
+        await _zapret.StartAsync(selection, Settings);
+        // Persist the strategy that actually started, even if the UI changed while waiting.
+        SaveSelection(selection);
+    }
+
+    private StrategyInfo ValidateSettings()
     {
         if (SelectedStrategy == null) throw new InvalidOperationException(Strategies.Count == 0
             ? "Стратегии не найдены. Проверьте обновления ядра на странице «Обновления»."
@@ -478,7 +488,12 @@ public sealed class MainViewModel : ViewModelBase
         StrategyService.ValidatePortRange(Settings.GameTcpPorts);
         StrategyService.ValidatePortRange(Settings.GameUdpPorts);
         if (Settings.TelegramProxyPort is < 1 or > 65535) throw new ArgumentException("Порт Telegram-прокси должен быть от 1 до 65535.");
-        Settings.SelectedStrategy = SelectedStrategy.FileName;
+        return SelectedStrategy;
+    }
+
+    private void SaveSelection(StrategyInfo selection)
+    {
+        Settings.SelectedStrategy = selection.FileName;
         _settingsService.Save(Settings);
     }
 
@@ -705,5 +720,16 @@ public sealed class MainViewModel : ViewModelBase
 
     private static string GetAppVersion() => System.Reflection.Assembly.GetEntryAssembly()?.GetName().Version?.ToString(3) ?? "0.0.0";
     private static void OpenUrl(string url) => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-    private static void ShowError(string title, Exception ex) => System.Windows.MessageBox.Show(ex.Message, title, System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
+    internal static string DialogMessage(string message)
+    {
+        var lines = message.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (lines.Length <= 8 && message.Length <= 800) return message;
+        var first = lines.FirstOrDefault() ?? "";
+        var last = lines.LastOrDefault() ?? "";
+        var title = first.Length > 220 ? first[..220] + "…" : first;
+        var reason = last.Length > 450 ? "…" + last[^450..] : last;
+        return $"{title}\n…\n{reason}\n\nПодробности в журнале.";
+    }
+
+    private static void ShowError(string title, Exception ex) => System.Windows.MessageBox.Show(DialogMessage(ex.Message), title, System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Error);
 }

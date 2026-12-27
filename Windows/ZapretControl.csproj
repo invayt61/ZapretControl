@@ -10,11 +10,12 @@
     <RootNamespace>ZapretControl</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <ApplicationIcon>Assets\Desktop.ico</ApplicationIcon>
-    <Version>1.4.0</Version>
+    <Version>1.4.1</Version>
     <AssemblyTitle>Zapret Control</AssemblyTitle>
     <Description>Windows-интерфейс для zapret-discord-youtube с интегрированным TG WS Proxy</Description>
   </PropertyGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Tests" />
     <EmbeddedResource Include="Services\InstallUpdate.ps1"/>
     <Resource Include="Assets\PixelifySans.ttf" />
     <Resource Include="Assets\PixelifySans-OFL.txt" />

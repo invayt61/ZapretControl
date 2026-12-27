@@ -141,13 +141,20 @@ public sealed class StrategyService
         return arguments;
     }
 
+    // winws2 checks the active filter mutex before it honours --dry-run.
+    // Only the probe may share the old filter. Never pass these flags to the service.
+    internal string VerificationArguments(string arguments) =>
+        (UsesZapret2 ? "--dry-run --wf-dup-check=0 " : "--dry-run ") + arguments;
+
     private async Task<ProcessResult> DryRunAsync(string arguments, bool service)
     {
         using var process = Process.Start(new ProcessStartInfo
         {
             FileName = WinwsPath,
             WorkingDirectory = service ? Environment.SystemDirectory : BinPath,
-            Arguments = "--dry-run " + arguments,
+            Arguments = VerificationArguments(arguments),
+            StandardOutputEncoding = Encoding.UTF8,
+            StandardErrorEncoding = Encoding.UTF8,
             CreateNoWindow = true,
             UseShellExecute = false,
             RedirectStandardOutput = true,

@@ -31,10 +31,15 @@ static async Task CheckEngineAsync(string path, bool execute)
         foreach (var strategy in strategies)
         {
             var command = engine.BuildArguments(strategy, settings);
+            var check = engine.VerificationArguments(command);
+            Require(check == (v2 ? "--dry-run --wf-dup-check=0 " : "--dry-run ") + command,
+                "Preflight conflicts with the active filter or changes real arguments: " + strategy.Name);
+            Require(!command.Contains("--wf-dup-check=0") && !command.Contains("--dry-run"),
+                "Verification flags leaked into a real launch");
             if (execute)
             {
                 await Task.Delay(120);
-                try { await engine.VerifyStrategyAsync(strategy, settings); }
+                try { Require(await engine.VerifyStrategyAsync(strategy, settings) == command, "Verification changed service arguments"); }
                 catch (Exception ex) { Console.WriteLine(mode + " " + ex.Message); Environment.ExitCode = 1; continue; }
             }
             Require(!command.Contains('%') && !command.Contains('^'), strategy.Name + " has unexpanded variables");
@@ -123,7 +128,13 @@ static void CheckMetadata()
         try { StrategyService.ValidatePortRange(ports); throw new Exception("Invalid ports accepted: " + ports); }
         catch (ArgumentException) { }
     }
-    Console.WriteLine("OK: release selection, localized service status, invalid ports");
+    const string reason = "A copy of winws2 is already running with the same filter";
+    var verbose = "Ошибка проверки\n" + string.Concat(Enumerable.Repeat("Loading hostlist\n", 50)) + reason;
+    var dialog = ZapretControl.ViewModels.MainViewModel.DialogMessage(verbose);
+    Require(dialog.Contains(reason) && dialog.Contains("Ошибка проверки") && !dialog.Contains("Loading hostlist"),
+        "Long verification output obscured the error");
+    Require(ZapretControl.ViewModels.MainViewModel.DialogMessage(reason) == reason, "Short error changed");
+    Console.WriteLine("OK: release selection, localized service status, invalid ports, concise diagnostics");
 }
 
 static async Task ExpectDataError(Func<Task> action, string reason)
